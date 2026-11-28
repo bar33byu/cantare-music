@@ -24,7 +24,7 @@ type ExplainedMode = Extract<PlaylistMode, 'listen' | 'auto'>;
 const SORT_STORAGE_KEY = 'playlist-practice-sort';
 const MODE_EXPLAINER_STORAGE_KEY_PREFIX = 'playlist-practice-mode-explainer:';
 const DEFAULT_SORT: SongSortState = { key: 'date-practiced', asc: false };
-const AUTO_DRILL_PREROLL_MS = 500;
+const AUTO_DRILL_PREROLL_MS = 3000;
 const AUTO_DRILL_COMPLETION_REDIRECT_DELAY_MS = 500;
 const HANDS_FREE_LABEL = 'Hands Free';
 const AUTO_DRILL_PERMISSION_WARNING =
@@ -896,15 +896,13 @@ export function PlaylistPracticeView({
     const runTransition = async () => {
       const transition = autoDrillTransition;
 
-      if (transition === 'continuous') {
-        // A mastered same-song segment should flow directly into the next segment.
-      } else if (autoDrillState === 'repeating' || transition === 'again') {
+      if (autoDrillState === 'repeating' || transition === 'again') {
         setAutoDrillMessage('Again');
       } else if (transition === 'previous') {
         setAutoDrillMessage('Previous');
       } else if (transition === 'quick') {
         setAutoDrillMessage('Next');
-      } else {
+      } else if (transition !== 'continuous') {
         setAutoDrillMessage(currentAutoDrillItem.song.title);
       }
 
@@ -1415,9 +1413,7 @@ export function PlaylistPracticeView({
                     breadcrumbRootLabel={HANDS_FREE_LABEL}
                     onBreadcrumbRootClick={stopAutoDrill}
                     onNextSong={handleNextAutoDrillSong}
-                    segmentPrerollMs={autoDrillTransition === 'full' && currentAutoDrillItem.segmentIndex === 0
-                      ? currentAutoDrillItem.segment.startMs
-                      : autoDrillTransition === 'continuous' ? 0 : AUTO_DRILL_PREROLL_MS}
+                    segmentPrerollMs={AUTO_DRILL_PREROLL_MS}
                     preferredAudioVersion={preferredAudioVersion}
                     onPreferredAudioVersionChange={onPreferredAudioVersionChange}
                     collapseLyricLineBreaks={collapseLyricLineBreaks}
