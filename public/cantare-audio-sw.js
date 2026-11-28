@@ -179,9 +179,10 @@ async function cacheFirst(event, cacheName, category) {
 function reportData(event, category, source, response) {
   if (!event.clientId || !self.clients.get) return;
   const at = Number.isFinite(event.timeStamp) ? performance.timeOrigin + event.timeStamp : Date.now();
+  const apiPath = category === "api" && source === "network" ? new URL(event.request.url).pathname : undefined;
   const bodySize = source === "unknown" ? Promise.resolve(null) : responseBodySize(response, category);
   event.waitUntil(Promise.all([self.clients.get(event.clientId), bodySize]).then(([client, bodyBytes]) => {
-    client?.postMessage({ type: "CANTARE_DATA_METRIC", category, source, bodyBytes, at });
+    client?.postMessage({ type: "CANTARE_DATA_METRIC", category, source, bodyBytes, at, apiPath });
   }).catch(() => undefined));
 }
 

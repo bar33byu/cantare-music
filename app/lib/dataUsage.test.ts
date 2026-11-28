@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addSample, classifyTiming, emptyUsage, type ResourceTimingSample } from "./dataUsage";
+import { addSample, classifyTiming, emptyUsage, getApiTrafficGroup, type ResourceTimingSample } from "./dataUsage";
 
 function timing(overrides: Partial<ResourceTimingSample> = {}) {
   return {
@@ -37,5 +37,21 @@ describe("data usage accounting", () => {
       requests: 3, hits: 1, transferBytes: 0, estimatedNetworkBody: 200,
       unknownTransfer: 1, unknownSource: 1, unknownBody: 1,
     });
+  });
+
+  it("groups API network response bodies without storing song IDs or share tokens", () => {
+    const usage = emptyUsage(100);
+    const sample = classifyTiming(timing({
+      name: "https://cantare.example/api/share/playlists/secret-token/songs/song-8/midi?view=practice",
+      decodedBodySize: 3072, transferSize: 1024,
+    }), "https://cantare.example", 100)!;
+    addSample(usage, sample);
+    addSample(usage, { ...sample, bodyBytes: null });
+    addSample(usage, { ...sample, source: "cache" });
+
+    expect(usage.apiTraffic).toEqual({ midi: { requests: 2, bodyBytes: 3072, unknownBody: 1 } });
+    expect(JSON.stringify(usage)).not.toContain("secret-token");
+    expect(getApiTrafficGroup("/api/song-practice-sessions/session-2")).toBe("sessions");
+    expect(getApiTrafficGroup("/api/songs/song-8/ratings")).toBe("ratings");
   });
 });

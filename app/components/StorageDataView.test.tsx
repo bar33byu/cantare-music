@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it } from "vitest";
 import { buildUserScopedCacheKey, writeCachedJson } from "../lib/localJsonCache";
-import { readDataUsage, recordDataSample } from "../lib/dataUsage";
+import { readDataUsage, recordDataSample, recordWorkerDataSample, resetDataUsage } from "../lib/dataUsage";
 import { StorageDataView } from "./StorageDataView";
 
 beforeEach(() => {
@@ -35,4 +35,22 @@ it("shows cache storage for only the active account's local snapshots", async ()
 
   expect(await screen.findByText(`${bytes} B`)).toBeInTheDocument();
   result.unmount();
+});
+
+it("shows unmeasurable audio separately from estimated API response sizes", async () => {
+  await resetDataUsage();
+  recordDataSample({ category: "audio", source: "unknown", bodyBytes: null, at: Date.now() });
+  recordWorkerDataSample({
+    type: "CANTARE_DATA_METRIC", category: "api", source: "network", bodyBytes: 3072,
+    apiPath: "/api/songs/song-8/midi", at: Date.now(),
+  });
+  render(<StorageDataView userId="alice" />);
+
+  const audio = within(await screen.findByRole("region", { name: "Audio" }));
+  expect(await audio.findByText(/^Source and transfer size unavailable for 1 of 1 observation\./)).toBeInTheDocument();
+  expect(audio.getByText("Served from cache (known body sizes)").nextElementSibling).toHaveTextContent("Size unavailable");
+  expect(audio.queryByText("Network response body sizes (estimate)")).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "API data" })).getByText("3.0 KB")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("API responses by feature"));
+  expect(screen.getByRole("rowheader", { name: "MIDI and contours" })).toBeInTheDocument();
 });

@@ -105,12 +105,14 @@ The near-term priority is stabilization: keep the current workflows reliable on 
 
 ### Spaced Repetition Scheduling
 
-This was previously listed as Version 2.5, but it remains deferred while Version 3 sharing and rehearsal capture stabilize.
+Add a single Review Due queue on the Playlists screen. The queue covers songs in any of the user's active playlists. In Cantare, a playlist stays active until it is archived. Songs found only in archived playlists or in the library stay out of the queue.
 
-- [ ] Add `lastReviewedAt` and `reviewIntervalDays` to segment schema
-- [ ] Calculate review intervals from ratings
-- [ ] Surface due segments in playlist practice
-- [ ] Add Review Due sorting and filtering
+- [ ] Keep one review schedule per user and segment across playlists. Only an explicit recall check updates the schedule.
+- [ ] Include each due segment once, even when its song is in several active playlists. Show which playlists include the song.
+- [ ] Start with a short review of up to five due segments. Pick the most overdue sections and rotate between songs before showing a second section from the same song when possible.
+- [ ] Keep review history when a song leaves the active queue so its schedule is available if it returns.
+
+Repertoire candidates can later use distinct performance dates more than one calendar month apart. Confirmed repertoire songs enter the review queue when they belong to an active playlist.
 
 ## Future Version 3 Work
 

@@ -4,10 +4,36 @@ export interface DataSample {
   source: "network" | "cache" | "unknown";
   bodyBytes: number | null;
   transferBytes?: number;
+  apiGroup?: ApiTrafficGroup;
   at: number;
 }
 
 export const DATA_CATEGORIES = ["api", "audio", "other"] as const;
+export const API_TRAFFIC_LABELS = {
+  midi: "MIDI and contours",
+  ratings: "Ratings and review",
+  sessions: "Practice sessions",
+  taps: "Tap practice",
+  songs: "Songs and library",
+  playlists: "Playlists",
+  warmups: "Warmups",
+  other: "Other API requests",
+} as const;
+export type ApiTrafficGroup = keyof typeof API_TRAFFIC_LABELS;
+type ApiTrafficTotals = { requests: number; bodyBytes: number; unknownBody: number };
+
+export function getApiTrafficGroup(pathname: string): ApiTrafficGroup {
+  // Persist only these fixed groups. Paths can contain song IDs or share tokens.
+  if (/^\/api\/(?:songs\/[^/]+|(?:share|shared)\/playlists\/[^/]+\/songs\/[^/]+)\/midi(?:\/|$)/.test(pathname)) return "midi";
+  if (/^\/api\/songs\/[^/]+\/(?:ratings|memory-review)(?:\/|$)/.test(pathname)) return "ratings";
+  if (/^\/api\/(?:song-practice-sessions|exercise-practice-sessions)(?:\/|$)/.test(pathname)
+    || /^\/api\/songs\/[^/]+\/practice$/.test(pathname)) return "sessions";
+  if (/^\/api\/songs\/[^/]+\/(?:tap-sessions|tap-heatmap)(?:\/|$)/.test(pathname)) return "taps";
+  if (/^\/api\/(?:share\/|shared\/)?playlists(?:\/|$)/.test(pathname)) return "playlists";
+  if (/^\/api\/songs(?:\/|$)/.test(pathname)) return "songs";
+  if (/^\/api\/exercises(?:\/|$)/.test(pathname)) return "warmups";
+  return "other";
+}
 export const DATA_USAGE_CHANGED = "cantare-data-usage-changed";
 const DB_NAME = "cantare-data-usage";
 const STORE_NAME = "totals";
@@ -20,7 +46,12 @@ function emptyTotals() {
 }
 
 export function emptyUsage(since = Date.now()) {
-  return { since, resetAt: null as number | null, totals: { api: emptyTotals(), audio: emptyTotals(), other: emptyTotals() } };
+  return {
+    since,
+    resetAt: null as number | null,
+    totals: { api: emptyTotals(), audio: emptyTotals(), other: emptyTotals() },
+    apiTraffic: {} as Partial<Record<ApiTrafficGroup, ApiTrafficTotals>>,
+  };
 }
 
 export type DataUsage = ReturnType<typeof emptyUsage>;
@@ -40,6 +71,13 @@ export function addSample(usage: DataUsage, sample: DataSample) {
     totals.cacheBody += sample.bodyBytes ?? 0;
   } else {
     totals.networkBody += sample.bodyBytes ?? 0;
+    if (sample.category === "api" && sample.apiGroup) {
+      const groups = usage.apiTraffic ??= {};
+      const group = groups[sample.apiGroup] ??= { requests: 0, bodyBytes: 0, unknownBody: 0 };
+      group.requests++;
+      group.bodyBytes += sample.bodyBytes ?? 0;
+      if (sample.bodyBytes === null) group.unknownBody++;
+    }
     if (sample.transferBytes === undefined) {
       totals.unknownTransfer++;
       totals.estimatedNetworkBody += sample.bodyBytes ?? 0;
@@ -65,7 +103,8 @@ export function classifyTiming(entry: ResourceTimingSample, origin: string, time
     return { category, source: "cache", bodyBytes, transferBytes: entry.transferSize, at };
   }
   if (entry.transferSize > 0) {
-    return { category, source: "network", bodyBytes, transferBytes: entry.transferSize, at };
+    const apiGroup = category === "api" ? getApiTrafficGroup(url.pathname) : undefined;
+    return { category, source: "network", bodyBytes, transferBytes: entry.transferSize, apiGroup, at };
   }
   if (entry.transferSize === 0 && bodyBytes !== null) {
     return { category, source: "cache", bodyBytes, at };
@@ -159,11 +198,13 @@ export function recordLocalCacheHit(bodyBytes: number | null, at = Date.now()) {
 
 export function recordWorkerDataSample(data: unknown) {
   if (!data || typeof data !== "object") return;
-  const sample = data as DataSample & { type?: string };
+  const sample = data as DataSample & { type?: string; apiPath?: string };
   if (sample.type !== "CANTARE_DATA_METRIC" || !DATA_CATEGORIES.includes(sample.category)
       || !["network", "cache", "unknown"].includes(sample.source) || !Number.isFinite(sample.at)
       || (sample.bodyBytes !== null && (!Number.isFinite(sample.bodyBytes) || sample.bodyBytes < 0))) return;
-  recordDataSample({ category: sample.category, source: sample.source, bodyBytes: sample.bodyBytes, at: sample.at });
+  const apiGroup = sample.category === "api" && typeof sample.apiPath === "string"
+    ? getApiTrafficGroup(sample.apiPath) : undefined;
+  recordDataSample({ category: sample.category, source: sample.source, bodyBytes: sample.bodyBytes, apiGroup, at: sample.at });
 }
 
 const observedEntries = new WeakSet<PerformanceEntry>();
