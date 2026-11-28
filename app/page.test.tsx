@@ -201,6 +201,7 @@ describe('Home page', () => {
     expect(screen.getByText('Cantare Music (Guest)')).toBeInTheDocument();
     expect(screen.queryByText('Cantare')).not.toBeInTheDocument();
     expect(screen.getByTestId('mock-playlist-browser')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review Due' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('library-tab'));
     fireEvent.click(screen.getByTestId('mock-select-song'));
 

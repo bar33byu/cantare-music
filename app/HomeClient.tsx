@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef
 import Link from "next/link";
 import PracticeView from "./components/PracticeView";
 import { PlaylistBrowser } from "./components/PlaylistBrowser";
+import { PlaylistRecallReview } from "./components/PlaylistRecallReview";
 import { PlaylistDetail } from "./components/PlaylistDetail";
 import { PlaylistPracticeView } from "./components/PlaylistPracticeView";
 import { GuestWelcomePanel } from "./components/GuestWelcomePanel";
@@ -2613,6 +2614,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
             {!isSignedIn ? (
               <GuestWelcomePanel className="mb-6" action={guestSignInForm} />
             ) : null}
+            <PlaylistRecallReview key={activeUserId} userId={activeUserId} request={request} />
             <PlaylistBrowser
               key={`playlists:${activeUserId}:${refreshTrigger}`}
               userId={activeUserId}
