@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSongPracticeSession } from "../../../db/queries";
 import { normalizeUserId } from "../../lib/userContext";
 import { resolveEffectiveRequestUserId } from "../_user";
+import { matchesProgressUser } from "../../lib/clientCacheScope";
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -10,6 +11,7 @@ function jsonError(message: string, status: number) {
 export async function POST(request: NextRequest) {
   try {
     const userId = await resolveEffectiveRequestUserId(request);
+    if (!matchesProgressUser(request, userId)) return jsonError("Account changed", 409);
     const body = await request.json().catch(() => ({})) as {
       id?: unknown;
       songId?: unknown;

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { buildUserScopedCacheKey, readCachedJson, writeCachedJson } from '../lib/localJsonCache';
+import { isResponseForAnotherUser, isScopedResponse } from '../lib/clientCacheScope';
 import { withUserIdHeader } from '../lib/userContext';
 import type { Playlist } from '../types';
 import { getMasteryColor } from '../lib/masteryColors';
@@ -163,6 +164,14 @@ export function PlaylistBrowser({ onSelectPlaylist, onManagePlaylist, userId, re
     try {
       const query = includeRetired ? '?includeRetired=true' : '';
       const response = await request(`/api/playlists${query}`, { signal: controller.signal });
+      if (latestFetchIdRef.current !== fetchId) return;
+      if (isResponseForAnotherUser(response, userId) || [401, 403, 409].includes(response.status)) {
+        setPlaylists([]);
+        setKnowledgeByPlaylist({});
+        setStatsByPlaylist({});
+        setError('Reload to use the current account.');
+        return;
+      }
       if (!response.ok) {
         throw new Error('Failed to load playlists');
       }
@@ -176,7 +185,9 @@ export function PlaylistBrowser({ onSelectPlaylist, onManagePlaylist, userId, re
       const stats = Object.fromEntries(list.map((playlist) => [playlist.id, playlist.healthStats ?? EMPTY_PLAYLIST_STATS]));
       setKnowledgeByPlaylist(knowledge);
       setStatsByPlaylist(stats);
-      writeCachedJson(cacheKey, { playlists: list, knowledgeByPlaylist: knowledge, statsByPlaylist: stats });
+      if (isScopedResponse(response, userId)) {
+        writeCachedJson(cacheKey, { playlists: list, knowledgeByPlaylist: knowledge, statsByPlaylist: stats });
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
         return;

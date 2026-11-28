@@ -15,6 +15,11 @@ import { SongForm } from "./components/SongForm";
 import { SongBrowser } from "./components/SongBrowser";
 import { SegmentEditor } from "./components/SegmentEditor";
 import { SongContourReferenceView } from "./components/SongContourReferenceView";
+import { StorageDataView } from "./components/StorageDataView";
+import { apiCacheName, canReadPrivateSnapshot, isResponseForAnotherUser, isScopedResponse } from "./lib/clientCacheScope";
+import { observeDataUsage, recordLocalCacheHit, recordWorkerDataSample } from "./lib/dataUsage";
+import { clearLocalJsonCache } from "./lib/localJsonCache";
+import { invalidatePracticeRatings } from "./lib/practiceRatingsCache";
 import { makeSession } from "./lib/factories";
 import { sortSongs, SONG_SORT_KEYS, type SongSortState } from "./lib/songSort";
 import {
@@ -121,7 +126,7 @@ const LIBRARY_DRAFT_RECORDING_MIME_TYPES = [
 ] as const;
 
 const SETTINGS_STORAGE_KEY = "cantare:user-settings";
-const API_CACHE_PREFIX = "cantare-api-";
+const ACCOUNT_CHANGE_STORAGE_KEY = "cantare:account-change";
 const DEFAULT_USER_SETTINGS: UserSettings = {
   segmentPrerollMs: 500,
   preferredAudioVersion: "part",
@@ -130,21 +135,23 @@ const DEFAULT_USER_SETTINGS: UserSettings = {
 };
 
 async function readCachedApiJson<T>(path: string, userId: string): Promise<T | null> {
-  if (typeof window === "undefined" || !window.caches) {
+  if (typeof window === "undefined" || !window.caches || !canReadPrivateSnapshot(userId)) {
     return null;
   }
 
   try {
-    const cacheNames = (await window.caches.keys()).filter((name) => name.startsWith(API_CACHE_PREFIX));
+    const cacheName = apiCacheName(userId);
+    if (!(await window.caches.keys()).includes(cacheName)) return null;
     const cacheKeyUrl = new URL(path, window.location.origin);
-    cacheKeyUrl.searchParams.set("__cantare_user", userId || "cookie-user");
+    cacheKeyUrl.searchParams.set("__cantare_user", userId);
     const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
-    for (const cacheName of cacheNames.reverse()) {
-      const response = await (await window.caches.open(cacheName)).match(cacheKey);
-      if (response?.ok) {
-        return (await response.json()) as T;
-      }
+    const response = await (await window.caches.open(cacheName)).match(cacheKey);
+    if (response?.ok && isScopedResponse(response, userId)) {
+      const body = await response.text();
+      const result = JSON.parse(body) as T;
+      recordLocalCacheHit(new TextEncoder().encode(body).byteLength);
+      return result;
     }
   } catch {
     // Cache Storage is an enhancement; the network request remains the fallback.
@@ -161,6 +168,12 @@ function makeAnonymousKnownUser(id: string): KnownUser {
     email: "",
     profileVisibility: "private",
   };
+}
+
+function announceAccountChange(userId: string) {
+  try {
+    window.localStorage.setItem(ACCOUNT_CHANGE_STORAGE_KEY, JSON.stringify({ userId, at: Date.now() }));
+  } catch { /* Account changes still work in the active tab. */ }
 }
 
 function normalizeKnownUsers(users: Array<Partial<KnownUser>> | undefined): KnownUser[] {
@@ -838,13 +851,16 @@ function SettingsSection({
   tone = "default",
   testId,
   defaultOpen = false,
+  loadOnOpen = false,
 }: {
   title: string;
   children: ReactNode;
   tone?: "default" | "admin" | "muted";
   testId: string;
   defaultOpen?: boolean;
+  loadOnOpen?: boolean;
 }) {
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const toneClass =
     tone === "admin"
       ? "border-amber-200 bg-amber-50 text-amber-950"
@@ -853,7 +869,7 @@ function SettingsSection({
         : "border-gray-200 bg-white text-gray-800";
 
   return (
-    <details data-testid={testId} className={`group rounded-lg border ${toneClass}`} {...(defaultOpen ? { open: true } : {})}>
+    <details data-testid={testId} className={`group rounded-lg border ${toneClass}`} {...(defaultOpen ? { open: true } : {})} onToggle={(event) => setIsOpen(event.currentTarget.open)}>
       <summary
         data-testid={`${testId}-toggle`}
         className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-3 text-sm font-semibold"
@@ -864,7 +880,7 @@ function SettingsSection({
         </span>
       </summary>
       <div className="border-t border-current/10 px-3 pb-3 pt-3">
-        {children}
+        {(!loadOnOpen || isOpen) && children}
       </div>
     </details>
   );
@@ -881,6 +897,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [userSettings, setUserSettings] = useState<UserSettings>(DEFAULT_USER_SETTINGS);
   const [signOutLoading, setSignOutLoading] = useState(false);
+  const [signOutError, setSignOutError] = useState(false);
   const [profileDisplayName, setProfileDisplayName] = useState("");
   const [profileUsername, setProfileUsername] = useState("");
   const [profileMessage, setProfileMessage] = useState("");
@@ -908,6 +925,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   const userInteractionRevisionRef = useRef(0);
   const hashRouteRevisionRef = useRef(0);
   const activeUserId = userSettings.currentUserId;
+  const previousCacheUser = useRef(activeUserId);
   const currentUser = useMemo(
     () => userSettings.users.find((user) => user.id === userSettings.currentUserId) ?? DEFAULT_USER_SETTINGS.users[0],
     [userSettings.currentUserId, userSettings.users]
@@ -927,7 +945,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
     });
   }, []);
 
-  const applyAuthSessionPayload = useCallback((payload: AuthSessionPayload) => {
+  const applyAuthSessionPayload = useCallback((payload: AuthSessionPayload, announce = true) => {
     const actor = payload.actor ?? payload.user ?? null;
     const effectiveUser = payload.effectiveUser ?? payload.user ?? null;
 
@@ -947,6 +965,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
           users,
         };
       });
+      if (announce) announceAccountChange(effectiveUser.id);
     }
   }, []);
 
@@ -960,17 +979,66 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   }, [withUserHeader]);
 
   useEffect(() => {
+    const previousUser = previousCacheUser.current;
+    previousCacheUser.current = activeUserId;
+    if (previousUser === activeUserId) return;
+    hashRouteRevisionRef.current++;
+    invalidatePracticeRatings();
+    if (previousUser !== DEFAULT_USER_ID && !isAnonymousUserId(previousUser)) {
+      clearLocalJsonCache(previousUser);
+      navigator.serviceWorker?.controller?.postMessage({ type: "CANTARE_CLEAR_PRIVATE_CACHE", userId: previousUser });
+    }
+  }, [activeUserId]);
+
+  useEffect(() => {
+    let newestChange = 0;
+    const handleAccountChange = (event: StorageEvent) => {
+      if (event.key !== ACCOUNT_CHANGE_STORAGE_KEY || !event.newValue) return;
+      let userId: unknown;
+      try { ({ userId } = JSON.parse(event.newValue)); } catch { return; }
+      if (typeof userId !== "string" || !userId || userId === activeUserId) return;
+      const revision = ++newestChange;
+      userInteractionRevisionRef.current++;
+      setSelectedSong(null);
+      setSelectedPlaylist(null);
+      setActiveView("playlists");
+      if (isAnonymousUserId(userId)) {
+        setSessionActor(null);
+        setImpersonation(null);
+        setUserSettings((previous) => getGuestUserSettings(previous, window.localStorage));
+        return;
+      }
+      void fetch("/api/auth/session", { cache: "no-store" }).then(async (response) => {
+        if (!response.ok) return;
+        const payload = await response.json() as AuthSessionPayload;
+        if (revision === newestChange && (payload.effectiveUser ?? payload.user)?.id === userId) {
+          applyAuthSessionPayload(payload, false);
+        }
+      }).catch(() => undefined);
+    };
+    window.addEventListener("storage", handleAccountChange);
+    return () => {
+      newestChange++;
+      window.removeEventListener("storage", handleAccountChange);
+    };
+  }, [activeUserId, applyAuthSessionPayload]);
+
+  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
 
     setIsOnline(navigator.onLine);
+    const disconnectUsageObserver = observeDataUsage();
     const handleOnline = () => {
       setIsOnline(true);
       navigator.serviceWorker?.controller?.postMessage({ type: "CANTARE_FLUSH_OFFLINE_QUEUE" });
     };
     const handleOffline = () => setIsOnline(false);
-    const handleServiceWorkerMessage = (event: MessageEvent<{ type?: string; pending?: number }>) => {
+    const handleServiceWorkerMessage = (event: MessageEvent<{ type?: string; pending?: number; songId?: string; userId?: string }>) => {
+      recordWorkerDataSample(event.data);
+      if (event.data?.type === "CANTARE_RATINGS_INVALIDATED") invalidatePracticeRatings(event.data.songId, event.data.userId);
+      if (event.data?.type === "CANTARE_LISTS_INVALIDATED") clearLocalJsonCache(previousCacheUser.current);
       if (event.data?.type === "CANTARE_OFFLINE_STATUS") {
         setPendingOfflineChanges(Math.max(0, event.data.pending ?? 0));
       }
@@ -997,6 +1065,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
     settingsLoadedRef.current = true;
 
     return () => {
+      disconnectUsageObserver?.();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       navigator.serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
@@ -1276,11 +1345,10 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
 
   const handleSignOut = async () => {
     setSignOutLoading(true);
+    setSignOutError(false);
     try {
-      await fetch("/api/auth/sign-out", { method: "POST" });
-    } catch {
-      // Clear local state even if the server-side revoke request cannot complete.
-    } finally {
+      const response = await fetch("/api/auth/sign-out", { method: "POST" });
+      if (!response.ok) throw new Error("Sign out failed");
       const guestUserId = typeof window === "undefined" ? DEFAULT_USER_ID : getOrCreateAnonymousUserId(window.localStorage);
       setUserSettings((previous) => ({
         ...previous,
@@ -1295,6 +1363,10 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
       setSelectedPlaylist(null);
       setRefreshTrigger((previous) => previous + 1);
       setActiveView("playlists");
+      announceAccountChange(guestUserId);
+    } catch {
+      setSignOutError(true);
+    } finally {
       setSignOutLoading(false);
     }
   };
@@ -1451,14 +1523,14 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   const loadSongById = useCallback(async (songId: string): Promise<Song | null> => {
     try {
       const response = await request(`/api/songs/${songId}`);
-      if (!response.ok) {
+      if (!response.ok || isResponseForAnotherUser(response, activeUserId)) {
         return null;
       }
       return (await response.json()) as Song;
     } catch {
       return null;
     }
-  }, [request]);
+  }, [activeUserId, request]);
 
   const handleNextPlaylistSong = useCallback(async () => {
     if (!selectedPlaylist || !selectedSong) {
@@ -1488,14 +1560,14 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   const loadPlaylistById = useCallback(async (playlistId: string): Promise<Playlist | null> => {
     try {
       const response = await request(`/api/playlists/${playlistId}`);
-      if (!response.ok) {
+      if (!response.ok || isResponseForAnotherUser(response, activeUserId)) {
         return null;
       }
       return (await response.json()) as Playlist;
     } catch {
       return null;
     }
-  }, [request]);
+  }, [activeUserId, request]);
 
   const applyHashRoute = useCallback(async (hash: string) => {
     const routeRevision = hashRouteRevisionRef.current + 1;
@@ -2242,6 +2314,9 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
 
                 </SettingsSection>
 
+                <SettingsSection title="Storage & Data" tone="muted" testId="settings-section-storage" loadOnOpen>
+                  <StorageDataView key={activeUserId} userId={activeUserId} />
+                </SettingsSection>
                 <SettingsSection title="Account" testId="settings-section-account" defaultOpen={profileSetupPrompt}>
                   {isSignedIn ? (
                     <>
@@ -2310,6 +2385,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
                       >
                         Sign out
                       </button>
+                      {signOutError && <p role="alert" className="mt-1 text-xs text-red-800">Couldn’t sign out. Check your connection and try again.</p>}
                       <div className="mt-4 rounded border border-red-200 bg-red-50 p-3" data-testid="settings-account-deletion">
                         <p className="text-sm font-semibold text-red-900">Danger zone</p>
                         {accountDeletion?.scheduledFor ? (
@@ -2565,6 +2641,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
         {activeView === "shared" ? (
           isSignedIn ? (
             <SharedBrowser
+              key={activeUserId}
               userId={activeUserId}
               onPracticeAsGuest={(playlist) => {
                 setSelectedPlaylist(playlist);

@@ -4,11 +4,7 @@ import { getPlaylistById, getRatingsForSong } from '../../../../../db/queries';
 import { computePlaylistKnowledge } from '../../../../lib/knowledgeUtils';
 import type { Song } from '../../../../types';
 import { resolveEffectiveRequestUserId } from '../../../_user';
-
-const userScopedHeaders = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'X-User-ID',
-};
+import { privateDataHeaders } from '../../../../lib/clientCacheScope';
 
 export async function GET(
   request: NextRequest,
@@ -38,7 +34,7 @@ export async function GET(
     const score = computePlaylistKnowledge(normalizedSongs, ratings);
 
     return NextResponse.json({ score }, {
-      headers: userScopedHeaders,
+      headers: privateDataHeaders(userId),
     });
   } catch (error) {
     console.error('Error computing playlist knowledge:', error);

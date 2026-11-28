@@ -2,11 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { formatError } from "../_errors";
 import { createPlaylist, getAllPlaylists, PLAYLIST_PERFORMANCE_STATUSES } from '../../../db/queries';
 import { resolveEffectiveRequestUserId } from '../_user';
-
-const userScopedHeaders = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'Cookie, X-User-ID',
-};
+import { privateDataHeaders } from '../../lib/clientCacheScope';
 
 export async function GET(request: NextRequest) {
   try {
@@ -14,7 +10,7 @@ export async function GET(request: NextRequest) {
     const includeRetired = new URL(request.url).searchParams.get('includeRetired') === 'true';
     const playlists = await getAllPlaylists(userId, includeRetired);
     return NextResponse.json({ playlists }, {
-      headers: userScopedHeaders,
+      headers: privateDataHeaders(userId),
     });
   } catch (error) {
     console.error('Error fetching playlists:', error);

@@ -15,6 +15,7 @@ import {
 } from '../../../../lib/midiGuidedTapPractice';
 import type { TapScoreResult } from '../../../../lib/enhancedTapPractice';
 import { resolveEffectiveRequestUserId } from '../../../_user';
+import { privateDataHeaders } from '../../../../lib/clientCacheScope';
 
 const TAP_HEAT_MAP_SESSION_LIMIT = 200;
 const TAP_HEAT_MAP_ATTEMPT_LIMIT = 5;
@@ -87,7 +88,7 @@ export async function GET(
       ])
     );
 
-    return NextResponse.json({ heatMapBySegment });
+    return NextResponse.json({ heatMapBySegment }, { headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error('Error building tap heat map:', error);
     return NextResponse.json(formatError(error), { status: 500 });

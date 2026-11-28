@@ -19,7 +19,7 @@ describe("prefetchAudioFile", () => {
 
     await expect(prefetchAudioFile("https://cdn.example.com/next.mp3")).resolves.toBe("downloaded");
 
-    expect(open).toHaveBeenCalledWith("cantare-audio-v3");
+    expect(open).toHaveBeenCalledWith("cantare-audio-v4");
     const request = fetchMock.mock.calls[0][0] as Request;
     expect(request.url).toBe("https://cdn.example.com/next.mp3");
     expect(request.mode).toBe("no-cors");
@@ -41,5 +41,14 @@ describe("prefetchAudioFile", () => {
     await expect(prefetchAudioFile("https://cdn.example.com/next.mp3")).resolves.toBe("cached");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(cache.put).not.toHaveBeenCalled();
+  });
+
+  it("leaves signed and same-origin audio URLs to native playback", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(prefetchAudioFile("https://cdn.example.com/next.mp3?token=private")).resolves.toBe("skipped");
+    await expect(prefetchAudioFile("/api/audio/private.mp3")).resolves.toBe("skipped");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

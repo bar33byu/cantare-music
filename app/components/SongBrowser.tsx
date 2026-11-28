@@ -3,6 +3,7 @@
 import { useCallback, useState, useEffect, useMemo } from 'react';
 import { getMasteryColor } from '../lib/masteryColors';
 import { buildUserScopedCacheKey, readCachedJson, writeCachedJson } from '../lib/localJsonCache';
+import { isResponseForAnotherUser, isScopedResponse } from '../lib/clientCacheScope';
 import { sortSongs, type SongSortKey, type SongSortState } from '../lib/songSort';
 import { withUserIdHeader } from '../lib/userContext';
 import { SongReadinessIcons } from './SongReadinessIcons';
@@ -142,6 +143,11 @@ export function SongBrowser({ onSelectSong, onDeleteSong, selectedSongId, refres
       setError(null);
       const cacheVersion = refreshTrigger ?? 0;
       const response = await fetch(`/api/songs?v=${cacheVersion}`, withUserHeader());
+      if (isResponseForAnotherUser(response, userId) || [401, 403, 409].includes(response.status)) {
+        setSongs([]);
+        setError('Reload to use the current account.');
+        return;
+      }
       if (!response.ok) {
         const serverError = await response
           .json()
@@ -156,7 +162,7 @@ export function SongBrowser({ onSelectSong, onDeleteSong, selectedSongId, refres
       const data = await response.json();
       const list = Array.isArray(data) ? data : [];
       setSongs(list);
-      writeCachedJson(cacheKey, list);
+      if (isScopedResponse(response, userId)) writeCachedJson(cacheKey, list);
     } catch (err) {
       console.error('Song fetch error', err);
       if (!hasCachedSongs) {
@@ -166,7 +172,7 @@ export function SongBrowser({ onSelectSong, onDeleteSong, selectedSongId, refres
     } finally {
       setLoading(false);
     }
-  }, [cacheKey, refreshTrigger, withUserHeader]);
+  }, [cacheKey, refreshTrigger, userId, withUserHeader]);
 
   useEffect(() => {
     void fetchSongs();

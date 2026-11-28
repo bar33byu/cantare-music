@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getMemoryReviewStatus, updateMemoryReview } from '../../../../../db/queries';
 import { resolveEffectiveRequestUserId } from '../../../_user';
 import { formatError } from '../../../_errors';
+import { privateDataHeaders } from '../../../../lib/clientCacheScope';
 
 const headers = { 'Cache-Control': 'private, no-store', Vary: 'X-User-ID' };
 type Context = { params: Promise<{ id: string }> };
@@ -12,7 +13,7 @@ async function handle(request: NextRequest, context: Context, action: 'read' | '
     const result = action === 'read' ? await getMemoryReviewStatus(id, userId)
       : await updateMemoryReview(id, userId, action === 'undo');
     if (!result) return NextResponse.json({ error: 'Song not found' }, { status: 404, headers });
-    return NextResponse.json(result, { headers });
+    return NextResponse.json(result, { headers: privateDataHeaders(userId) });
   } catch (error) {
     return NextResponse.json(formatError(error), { status: 500, headers });
   }

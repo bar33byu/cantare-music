@@ -35,6 +35,7 @@ import {
 } from "../lib/midiGuidedTapPractice";
 import { DEFAULT_TAP_TIMING_TOLERANCE_MS } from "../lib/tapPracticeConstants";
 import { withUserIdHeader } from "../lib/userContext";
+import { invalidatePracticeRatings, loadPracticeRatings } from "../lib/practiceRatingsCache";
 
 interface TransportDebugState {
   playToggleClicks: number;
@@ -222,8 +223,8 @@ function getNextLyricMode(mode: LyricVisibilityMode): LyricVisibilityMode {
   return "full";
 }
 
-function buildOfflineRatingsQueueKey(songId: string): string {
-  return `${OFFLINE_RATING_QUEUE_PREFIX}${songId}`;
+function buildOfflineRatingsQueueKey(songId: string, userId?: string): string {
+  return `${OFFLINE_RATING_QUEUE_PREFIX}${encodeURIComponent(userId ?? "default")}:${songId}`;
 }
 
 function buildRecentTapAttemptStorageKey(songId: string): string {
@@ -863,7 +864,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }
     try {
       markGuestSongProgress(song.id, userId);
-      window.localStorage.setItem(buildOfflineRatingsQueueKey(song.id), snapshot);
+      window.localStorage.setItem(buildOfflineRatingsQueueKey(song.id, userId), snapshot);
     } catch {
       // Ignore queue persistence failures.
     }
@@ -874,22 +875,22 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       return null;
     }
     try {
-      return window.localStorage.getItem(buildOfflineRatingsQueueKey(song.id));
+      return window.localStorage.getItem(buildOfflineRatingsQueueKey(song.id, userId));
     } catch {
       return null;
     }
-  }, [song.id]);
+  }, [song.id, userId]);
 
   const clearOfflineRatingsQueue = React.useCallback(() => {
     if (typeof window === "undefined") {
       return;
     }
     try {
-      window.localStorage.removeItem(buildOfflineRatingsQueueKey(song.id));
+      window.localStorage.removeItem(buildOfflineRatingsQueueKey(song.id, userId));
     } catch {
       // Ignore queue cleanup failures.
     }
-  }, [song.id]);
+  }, [song.id, userId]);
 
   const postRatingsSnapshot = React.useCallback(async (snapshot: string) => {
     if (!accountProgressEnabled) {
@@ -905,20 +906,21 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
     const response = await request(`/api/songs/${song.id}/ratings`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(userId ? { "X-Cantare-Progress-User": userId } : {}) },
       body: JSON.stringify({ ratings: ratingsPayload }),
     });
 
     if (!response.ok) {
       throw new Error(`Failed to save ratings (${response.status})`);
     }
+    invalidatePracticeRatings(song.id, userId);
     setMemoryReviewCompleted(true);
     setMemoryReviewNotice(false);
     onRatingsSaved?.(sessionRatings);
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("ratingsUpdated"));
     }
-  }, [accountProgressEnabled, onRatingsSaved, request, song.id]);
+  }, [accountProgressEnabled, onRatingsSaved, request, song.id, userId]);
 
   const flushOfflineRatingsIfPossible = React.useCallback(async () => {
     if (!accountProgressEnabled) {
@@ -1144,6 +1146,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     setMemoryReviewError(null);
     try {
       const response = await request(`/api/songs/${targetSongId}/memory-review`, { method: undo ? "DELETE" : "POST" });
+      if (response.ok) invalidatePracticeRatings(targetSongId, userId);
       if (!response.ok) throw new Error("Review could not be saved");
       const payload = await response.json() as { state?: MemoryReviewState; changed?: boolean; reviewed?: boolean; ratings?: SessionState["ratings"] };
       if (previousSongIdRef.current !== targetSongId) return;
@@ -1179,7 +1182,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     } finally {
       if (previousSongIdRef.current === targetSongId) setMemoryReviewBusy(false);
     }
-  }, [onRatingsSaved, request, song.id]);
+  }, [onRatingsSaved, request, song.id, userId]);
 
   useEffect(() => {
     if (!accountProgressEnabled || !isPlaying || ratingsLoading || memoryReviewStartedRef.current) return;
@@ -1395,14 +1398,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       setRatingsLoading(true);
       setRatingsError(null);
       try {
-        const response = await request(`/api/songs/${song.id}/ratings`);
-        if (!response.ok) {
-          throw new Error(`Failed to load ratings (${response.status})`);
-        }
-
-        const payload = await response.json() as { ratings?: SessionState['ratings'] };
+        const loadedRatings = await loadPracticeRatings(userId, song.id, () => request(`/api/songs/${song.id}/ratings`));
         if (!cancelled) {
-          const loadedRatings = Array.isArray(payload.ratings) ? payload.ratings : [];
           if (loadedRatings.length > 0) {
             markGuestSongProgress(song.id, userId);
           }

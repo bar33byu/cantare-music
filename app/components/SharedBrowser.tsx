@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { buildUserScopedCacheKey, readCachedJson, writeCachedJson } from "../lib/localJsonCache";
+import { isResponseForAnotherUser, isScopedResponse } from "../lib/clientCacheScope";
+import { withUserIdHeader } from "../lib/userContext";
 import type { Playlist, SharedPlaylistListItem } from "../types";
 
 interface SharedBrowserProps {
@@ -30,8 +32,8 @@ export function SharedBrowser({ onPracticeAsGuest, onOpenCopiedPlaylist, userId 
     setLoading(!hasCachedPlaylists);
     setError(null);
     try {
-      const response = await fetch("/api/shared/playlists", { cache: "no-store" });
-      if (response.status === 401) {
+      const response = await fetch("/api/shared/playlists", withUserIdHeader({ cache: "no-store" }, userId));
+      if ([401, 403, 409].includes(response.status) || isResponseForAnotherUser(response, userId)) {
         setError("Sign in to browse shared playlists.");
         setPlaylists([]);
         return;
@@ -42,7 +44,7 @@ export function SharedBrowser({ onPracticeAsGuest, onOpenCopiedPlaylist, userId 
       const payload = (await response.json()) as { playlists?: SharedPlaylistListItem[] };
       const list = Array.isArray(payload.playlists) ? payload.playlists : [];
       setPlaylists(list);
-      writeCachedJson(cacheKey, list);
+      if (isScopedResponse(response, userId)) writeCachedJson(cacheKey, list);
     } catch {
       if (!hasCachedPlaylists) {
         setError("Unable to load shared playlists right now.");
@@ -61,8 +63,8 @@ export function SharedBrowser({ onPracticeAsGuest, onOpenCopiedPlaylist, userId 
     setBusyId(playlistId);
     setError(null);
     try {
-      const response = await fetch(`/api/shared/playlists/${playlistId}`, { cache: "no-store" });
-      if (!response.ok) {
+      const response = await fetch(`/api/shared/playlists/${playlistId}`, withUserIdHeader({ cache: "no-store" }, userId));
+      if (!response.ok || isResponseForAnotherUser(response, userId)) {
         throw new Error("Failed to open shared playlist");
       }
       const playlist = (await response.json()) as Playlist;

@@ -8,6 +8,7 @@ import {
 } from '../../../../../db/queries';
 import type { TapAudioVersion } from '../../../../lib/enhancedTapPractice';
 import { resolveEffectiveRequestUserId } from '../../../_user';
+import { privateDataHeaders } from '../../../../lib/clientCacheScope';
 
 export async function GET(
   request: NextRequest,
@@ -23,7 +24,7 @@ export async function GET(
     }
 
     const sessions = await listTapPracticeSessionsForSong(id, userId);
-    return NextResponse.json({ sessions });
+    return NextResponse.json({ sessions }, { headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error('Error listing tap practice sessions:', error);
     return NextResponse.json(formatError(error), { status: 500 });

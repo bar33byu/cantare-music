@@ -7,6 +7,7 @@ import { getMasteryColor, getMasteryGradientColor } from '../lib/masteryColors';
 import { sortSongs, type SongSortKey, type SongSortState } from '../lib/songSort';
 import { resolvePreferredAudioUrl, toPlayableAudioUrl, type PreferredAudioVersion } from '../lib/audioUrls';
 import { prefetchAudioFile } from '../lib/audioPrefetch';
+import { loadPracticeRatings } from '../lib/practiceRatingsCache';
 import { SongReadinessIcons } from './SongReadinessIcons';
 import PracticeView, { type ProgressStorageMode } from './PracticeView';
 import { getGuestSongRatings } from '../lib/guestProgress';
@@ -383,22 +384,18 @@ export function PlaylistPracticeView({
 
     const loadRatings = async () => {
       try {
-        const entries = await Promise.all(
+        const entries = await Promise.allSettled(
           songsWithSegments.map(async (song) => {
-            const response = await fetch(`/api/songs/${song.id}/ratings`, {
+            const ratings = await loadPracticeRatings(userId, song.id, () => fetch(`/api/songs/${song.id}/ratings`, {
               headers: userScopedHeaders,
               cache: 'no-store',
-            });
-            if (!response.ok) {
-              throw new Error(`Failed to load ratings for ${song.title}`);
-            }
-            const payload = (await response.json()) as { ratings?: SegmentRating[] };
-            return [song.id, Array.isArray(payload.ratings) ? payload.ratings : []] as const;
+            }));
+            return [song.id, ratings] as const;
           })
         );
 
         if (!cancelled) {
-          setRatingsBySongId(Object.fromEntries(entries));
+          setRatingsBySongId(Object.fromEntries(entries.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
         }
       } catch {
         // Hands Free can still run when saved ratings are unavailable.
@@ -412,7 +409,7 @@ export function PlaylistPracticeView({
     return () => {
       cancelled = true;
     };
-  }, [livePlaylist.songs, localProgressEnabled, mode, playlist.id, progressStorage, refetchTrigger, userScopedHeaders]);
+  }, [livePlaylist.songs, localProgressEnabled, mode, playlist.id, progressStorage, refetchTrigger, userId, userScopedHeaders]);
 
   const availableAutoDrillQueue = useMemo<AutoDrillQueueItem[]>(() => {
     return displayedSongs.flatMap((song, songIndex) => {

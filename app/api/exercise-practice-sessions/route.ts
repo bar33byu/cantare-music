@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createVocalExercisePracticeSession } from "../../../db/queries";
 import { resolveAuthenticatedRequestContext } from "../_user";
+import { matchesProgressUser } from "../../lib/clientCacheScope";
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -11,6 +12,7 @@ export async function POST(request: NextRequest) {
     const context = await resolveAuthenticatedRequestContext(request);
     const userId = context?.effectiveUser?.id ?? context?.actor?.id;
     if (!userId) return jsonError("Sign in to record warmup practice.", 401);
+    if (!matchesProgressUser(request, userId)) return jsonError("Account changed", 409);
     const body = await request.json().catch(() => ({})) as {
       id?: unknown;
       exerciseId?: unknown;
