@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { finishVocalExercisePracticeSession } from "../../../../db/queries";
 import { resolveAuthenticatedRequestContext } from "../../_user";
+import { matchesProgressUser } from "../../../lib/clientCacheScope";
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -12,6 +13,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
     const authContext = await resolveAuthenticatedRequestContext(request);
     const userId = authContext?.effectiveUser?.id ?? authContext?.actor?.id;
     if (!userId) return jsonError("Sign in to record warmup practice.", 401);
+    if (!matchesProgressUser(request, userId)) return jsonError("Account changed", 409);
     const body = await request.json().catch(() => ({})) as {
       completedAt?: unknown;
       durationSeconds?: unknown;

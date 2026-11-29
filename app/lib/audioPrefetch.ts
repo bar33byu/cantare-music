@@ -1,4 +1,4 @@
-const AUDIO_CACHE_NAME = "cantare-audio-v3";
+import { AUDIO_CACHE_NAME } from "./clientCacheScope";
 
 export type AudioPrefetchResult = "cached" | "downloaded" | "skipped" | "failed";
 
@@ -24,7 +24,15 @@ export async function prefetchAudioFile(audioUrl: string): Promise<AudioPrefetch
     return "skipped";
   }
 
-  const existing = inFlightPrefetches.get(normalizedUrl);
+  let request: Request;
+  try {
+    request = makeAudioRequest(normalizedUrl);
+    const url = new URL(request.url);
+    if (url.origin === window.location.origin || url.search || !["http:", "https:"].includes(url.protocol)) return "skipped";
+  } catch {
+    return "skipped";
+  }
+  const existing = inFlightPrefetches.get(request.url);
   if (existing) {
     return existing;
   }
@@ -32,27 +40,29 @@ export async function prefetchAudioFile(audioUrl: string): Promise<AudioPrefetch
   const prefetch = (async (): Promise<AudioPrefetchResult> => {
     try {
       const cache = await window.caches.open(AUDIO_CACHE_NAME);
-      const request = makeAudioRequest(normalizedUrl);
       if (await cache.match(request)) {
         return "cached";
       }
 
       const response = await fetch(request, { cache: "force-cache" });
-      if (!response.ok && response.type !== "opaque") {
+      if (response.status !== 200 && response.type !== "opaque") {
         return "failed";
       }
 
-      await cache.put(request, response.clone());
+      // A controlling worker may have already saved the full response.
+      if (!navigator.serviceWorker?.controller || !(await cache.match(request))) {
+        await cache.put(request, response.clone());
+      }
       return "downloaded";
     } catch {
       return "failed";
     }
   })();
 
-  inFlightPrefetches.set(normalizedUrl, prefetch);
+  inFlightPrefetches.set(request.url, prefetch);
   try {
     return await prefetch;
   } finally {
-    inFlightPrefetches.delete(normalizedUrl);
+    inFlightPrefetches.delete(request.url);
   }
 }

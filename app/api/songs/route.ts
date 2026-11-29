@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { formatError } from "../_errors";
 import { getAllSongs, createSong, getMemoryReviewFlags, getLastPerformedAtBySongIds, getLatestRatingTimeBySongIds, getSongKnowledgeBySongIds, getMidiContourStatusBySongIds, getSegmentsBySongIds } from '../../../db/queries';
 import { resolveEffectiveRequestUserId } from '../_user';
+import { privateDataHeaders } from '../../lib/clientCacheScope';
 
 function toIsoString(value: unknown): string | null {
   if (!value) {
@@ -54,9 +55,7 @@ export async function GET(request: NextRequest) {
         hasMidiContour: midiContourBySongId[song.id] ?? false,
       })),
       {
-        headers: {
-          'Cache-Control': 'no-store',
-        },
+        headers: privateDataHeaders(userId),
       }
     );
   } catch (error) {

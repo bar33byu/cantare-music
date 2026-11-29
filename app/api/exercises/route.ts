@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createVocalExercise, getVocalExercises } from "../../../db/queries";
 import { parseVocalExerciseMidi } from "../../lib/vocalExercise";
 import { resolveAuthenticatedRequestContext } from "../_user";
+import { privateDataHeaders } from "../../lib/clientCacheScope";
 
 const MAX_MIDI_FILE_SIZE = 2_000_000;
 
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest) {
     }
     return NextResponse.json(
       { exercises: await getVocalExercises() },
-      { headers: { "Cache-Control": "private, no-store" } }
+      { headers: privateDataHeaders(context.effectiveUser?.id ?? context.actor.id) }
     );
   } catch (error) {
     return errorResponse(error);

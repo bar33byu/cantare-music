@@ -201,6 +201,7 @@ describe('Home page', () => {
     expect(screen.getByText('Cantare Music (Guest)')).toBeInTheDocument();
     expect(screen.queryByText('Cantare')).not.toBeInTheDocument();
     expect(screen.getByTestId('mock-playlist-browser')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review Due' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('library-tab'));
     fireEvent.click(screen.getByTestId('mock-select-song'));
 
@@ -355,13 +356,15 @@ describe('Home page', () => {
     };
     const cache = {
       match: vi.fn(async (request: Request) => new URL(request.url).pathname === '/api/songs/song-1'
-        ? { ok: true, json: async () => cachedSong } as Response
+        ? new Response(JSON.stringify(cachedSong), {
+          headers: { 'X-Cantare-Data-User': new URL(request.url).searchParams.get('__cantare_user') ?? '' },
+        })
         : undefined),
     };
     Object.defineProperty(window, 'caches', {
       configurable: true,
       value: {
-        keys: async () => ['cantare-api-v3'],
+        keys: async () => ['cantare-api-v4:default', `cantare-api-v4:${window.localStorage.getItem('cantare:anonymous-user-id')}`],
         open: async () => cache,
       } as unknown as CacheStorage,
     });
@@ -1090,5 +1093,14 @@ describe('Home page', () => {
 
     expect(await screen.findByTestId('mock-shared-browser')).toBeInTheDocument();
     expect(screen.queryByTestId('shared-sign-in-required')).not.toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'cantare:account-change',
+        newValue: JSON.stringify({ userId: 'guest-signed-out' }),
+      }));
+    });
+    expect(await screen.findByText('Cantare Music (Guest)')).toBeInTheDocument();
+    expect(screen.queryByTestId('mock-shared-browser')).not.toBeInTheDocument();
   });
 });

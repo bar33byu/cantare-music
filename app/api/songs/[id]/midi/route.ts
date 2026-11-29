@@ -10,6 +10,7 @@ import {
 import { BUCKET, generateMidiUploadKey, r2Client } from "../../../../../lib/r2";
 import { resolveEffectiveRequestUserId } from "../../../_user";
 import { buildMidiStatus } from "../../../../lib/midiStatus";
+import { privateDataHeaders } from "../../../../lib/clientCacheScope";
 import {
   cleanMidiNotes,
   parseMidiFile,
@@ -44,7 +45,7 @@ export async function GET(
       return NextResponse.json({ error: "Song not found" }, { status: 404 });
     }
 
-    return NextResponse.json(await buildMidiStatus(id, userId));
+    return NextResponse.json(await buildMidiStatus(id, userId), { headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error("Error loading MIDI status:", error);
     return NextResponse.json(formatError(error), { status: 500 });

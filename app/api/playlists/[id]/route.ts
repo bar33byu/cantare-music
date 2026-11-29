@@ -2,11 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { formatError } from "../../_errors";
 import { deletePlaylist, getPlaylistById, updatePlaylist, PLAYLIST_PERFORMANCE_STATUSES } from '../../../../db/queries';
 import { resolveEffectiveRequestUserId } from '../../_user';
-
-const userScopedHeaders = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'X-User-ID',
-};
+import { privateDataHeaders } from '../../../lib/clientCacheScope';
 
 export async function GET(
   request: NextRequest,
@@ -22,7 +18,7 @@ export async function GET(
     }
 
     return NextResponse.json(playlist, {
-      headers: userScopedHeaders,
+      headers: privateDataHeaders(userId),
     });
   } catch (error) {
     console.error('Error fetching playlist:', error);

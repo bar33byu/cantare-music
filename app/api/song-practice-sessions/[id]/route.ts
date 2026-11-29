@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { finishSongPracticeSession } from "../../../../db/queries";
 import { normalizeUserId } from "../../../lib/userContext";
 import { resolveEffectiveRequestUserId } from "../../_user";
+import { matchesProgressUser } from "../../../lib/clientCacheScope";
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -11,6 +12,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ i
   try {
     const { id } = await context.params;
     const userId = await resolveEffectiveRequestUserId(request);
+    if (!matchesProgressUser(request, userId)) return jsonError("Account changed", 409);
     const body = await request.json().catch(() => ({})) as {
       completedAt?: unknown;
       durationSeconds?: unknown;

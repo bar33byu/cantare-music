@@ -13,6 +13,7 @@ import { deleteObject, getPublicUrl } from '../../../../lib/r2';
 import type { SongRow } from '../../../../db/schema';
 import { resolveEffectiveRequestUserId } from '../../_user';
 import { deleteSongStorageAssets } from '../../../lib/accountDeletion';
+import { privateDataHeaders } from '../../../lib/clientCacheScope';
 
 export async function GET(
   request: NextRequest,
@@ -65,7 +66,7 @@ export async function GET(
       updatedAt: song.createdAt, // No updatedAt in schema, using createdAt
     };
 
-    return NextResponse.json(fullSong);
+    return NextResponse.json(fullSong, { headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error('Error fetching song:', error);
     return NextResponse.json(formatError(error), { status: 500 });

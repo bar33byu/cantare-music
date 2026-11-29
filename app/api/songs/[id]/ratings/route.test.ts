@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NextRequest } from 'next/server';
 
 vi.mock('../../../../../db/index', () => ({
   db: {
@@ -42,6 +43,7 @@ describe('GET /api/songs/[id]/ratings', () => {
     const data = await response.json();
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('X-Cantare-Data-User')).toBe('default');
     expect(data).toEqual({
       ratings: [
         {
@@ -70,6 +72,17 @@ describe('GET /api/songs/[id]/ratings', () => {
 describe('POST /api/songs/[id]/ratings', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('does not replay queued ratings under a different effective account', async () => {
+    const request = new Request('http://localhost/api/songs/song-1/ratings', {
+      method: 'POST',
+      headers: { 'X-Cantare-Progress-User': 'previous-account' },
+    });
+
+    const response = await POST(request as NextRequest, { params: Promise.resolve({ id: 'song-1' }) });
+    expect(response.status).toBe(409);
+    expect(saveRatings).not.toHaveBeenCalled();
   });
 
   it('saves valid ratings and returns 204', async () => {

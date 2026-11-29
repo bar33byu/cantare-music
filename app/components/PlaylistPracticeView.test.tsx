@@ -857,7 +857,10 @@ describe('PlaylistPracticeView', () => {
         endMs: 3000 + index * 3000,
       })),
     };
-    const secondSong = { ...playlist.songs[1], segments: [{ ...playlist.songs[1].segments[0], endMs: 2000 }] };
+    const secondSong = {
+      ...playlist.songs[1],
+      segments: [{ ...playlist.songs[1].segments[0], startMs: 11000, endMs: 13000 }],
+    };
     const savedPlaylist = { ...playlist, songs: [{ ...firstSong, segments: [...firstSong.segments].reverse() }, secondSong] };
     const ratings = [5, 4, 3, 2, 1].map((rating, index) => ({
       id: `rating-${index}`,
@@ -879,7 +882,7 @@ describe('PlaylistPracticeView', () => {
     class TestAudio extends EventTarget {
       src = '';
       currentTime = 0;
-      duration = 18;
+      duration: number;
       readyState = 4;
       paused = true;
       seeking = false;
@@ -888,6 +891,7 @@ describe('PlaylistPracticeView', () => {
       constructor(src: string) {
         super();
         this.src = src;
+        this.duration = src === secondSong.audioUrl ? 13 : 24;
         audioInstances.push(this);
       }
 
@@ -919,12 +923,12 @@ describe('PlaylistPracticeView', () => {
 
     const expected = [
       [firstSong.audioUrl, 0, 3000],
-      [firstSong.audioUrl, 4000, 6000], [firstSong.audioUrl, 3500, 6000],
-      [firstSong.audioUrl, 6500, 9000], [firstSong.audioUrl, 6500, 9000], [firstSong.audioUrl, 6500, 9000],
-      [firstSong.audioUrl, 9500, 12000], [firstSong.audioUrl, 9500, 12000], [firstSong.audioUrl, 9500, 12000],
-      [firstSong.audioUrl, 12500, 15000], [firstSong.audioUrl, 12500, 15000], [firstSong.audioUrl, 12500, 15000],
-      [firstSong.audioUrl, 15500, 18000], [firstSong.audioUrl, 15500, 18000], [firstSong.audioUrl, 15500, 18000],
-      [secondSong.audioUrl, 0, 2000],
+      [firstSong.audioUrl, 1000, 6000], [firstSong.audioUrl, 1000, 6000],
+      [firstSong.audioUrl, 4000, 9000], [firstSong.audioUrl, 4000, 9000], [firstSong.audioUrl, 4000, 9000],
+      [firstSong.audioUrl, 7000, 12000], [firstSong.audioUrl, 7000, 12000], [firstSong.audioUrl, 7000, 12000],
+      [firstSong.audioUrl, 10000, 15000], [firstSong.audioUrl, 10000, 15000], [firstSong.audioUrl, 10000, 15000],
+      [firstSong.audioUrl, 13000, 18000], [firstSong.audioUrl, 13000, 18000], [firstSong.audioUrl, 13000, 18000],
+      [secondSong.audioUrl, 8000, 13000],
     ] as const;
 
     for (const [index, [src, startMs, endMs]] of expected.entries()) {
@@ -961,7 +965,7 @@ describe('PlaylistPracticeView', () => {
 
       await act(async () => {
         media.currentTime = endMs / 1000;
-        if (index === 14) {
+        if (index === expected.length - 1) {
           media.ended = true;
           media.paused = true;
           media.dispatchEvent(new Event('ended'));
@@ -1301,7 +1305,7 @@ describe('PlaylistPracticeView', () => {
     });
   });
 
-  it('continues through consecutive rating-5 Auto Drill segments without a prompt or preroll', async () => {
+  it('plays consecutive rating-5 Hands Free segments with preroll and no prompt', async () => {
     const oneSongPlaylist: Playlist = {
       ...playlist,
       songs: [
@@ -1314,8 +1318,8 @@ describe('PlaylistPracticeView', () => {
               order: 0,
               label: 'First',
               lyricText: 'First line',
-              startMs: 0,
-              endMs: 1000,
+              startMs: 4000,
+              endMs: 5000,
             },
             {
               id: 'song-1-seg-2',
@@ -1323,8 +1327,8 @@ describe('PlaylistPracticeView', () => {
               order: 1,
               label: 'Second',
               lyricText: 'Second line',
-              startMs: 1000,
-              endMs: 2000,
+              startMs: 5000,
+              endMs: 6000,
             },
             {
               id: 'song-1-seg-3',
@@ -1332,8 +1336,8 @@ describe('PlaylistPracticeView', () => {
               order: 2,
               label: 'Third',
               lyricText: 'Third line',
-              startMs: 2000,
-              endMs: 3000,
+              startMs: 6000,
+              endMs: 7000,
             },
           ],
         },
@@ -1410,7 +1414,7 @@ describe('PlaylistPracticeView', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('First');
-      expect(play).toHaveBeenCalledWith(0, 1000);
+      expect(play).toHaveBeenCalledWith(1000, 5000);
     });
 
     act(() => {
@@ -1420,7 +1424,7 @@ describe('PlaylistPracticeView', () => {
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Second');
       expect(screen.getByTestId('auto-drill-live')).toHaveTextContent('Playing Second.');
-      expect(play).toHaveBeenCalledWith(1000, 2000);
+      expect(play).toHaveBeenCalledWith(2000, 6000);
       expect(play).toHaveBeenCalledTimes(2);
     });
 
@@ -1430,7 +1434,7 @@ describe('PlaylistPracticeView', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Third');
-      expect(play).toHaveBeenCalledWith(2000, 3000);
+      expect(play).toHaveBeenCalledWith(3000, 7000);
       expect(play).toHaveBeenCalledTimes(3);
     });
   });

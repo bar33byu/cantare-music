@@ -7,6 +7,7 @@ import { getMasteryColor, getMasteryGradientColor } from '../lib/masteryColors';
 import { sortSongs, type SongSortKey, type SongSortState } from '../lib/songSort';
 import { resolvePreferredAudioUrl, toPlayableAudioUrl, type PreferredAudioVersion } from '../lib/audioUrls';
 import { prefetchAudioFile } from '../lib/audioPrefetch';
+import { loadPracticeRatings } from '../lib/practiceRatingsCache';
 import { SongReadinessIcons } from './SongReadinessIcons';
 import PracticeView, { type ProgressStorageMode } from './PracticeView';
 import { getGuestSongRatings } from '../lib/guestProgress';
@@ -23,7 +24,7 @@ type ExplainedMode = Extract<PlaylistMode, 'listen' | 'auto'>;
 const SORT_STORAGE_KEY = 'playlist-practice-sort';
 const MODE_EXPLAINER_STORAGE_KEY_PREFIX = 'playlist-practice-mode-explainer:';
 const DEFAULT_SORT: SongSortState = { key: 'date-practiced', asc: false };
-const AUTO_DRILL_PREROLL_MS = 500;
+const AUTO_DRILL_PREROLL_MS = 3000;
 const AUTO_DRILL_COMPLETION_REDIRECT_DELAY_MS = 500;
 const HANDS_FREE_LABEL = 'Hands Free';
 const AUTO_DRILL_PERMISSION_WARNING =
@@ -383,22 +384,18 @@ export function PlaylistPracticeView({
 
     const loadRatings = async () => {
       try {
-        const entries = await Promise.all(
+        const entries = await Promise.allSettled(
           songsWithSegments.map(async (song) => {
-            const response = await fetch(`/api/songs/${song.id}/ratings`, {
+            const ratings = await loadPracticeRatings(userId, song.id, () => fetch(`/api/songs/${song.id}/ratings`, {
               headers: userScopedHeaders,
               cache: 'no-store',
-            });
-            if (!response.ok) {
-              throw new Error(`Failed to load ratings for ${song.title}`);
-            }
-            const payload = (await response.json()) as { ratings?: SegmentRating[] };
-            return [song.id, Array.isArray(payload.ratings) ? payload.ratings : []] as const;
+            }));
+            return [song.id, ratings] as const;
           })
         );
 
         if (!cancelled) {
-          setRatingsBySongId(Object.fromEntries(entries));
+          setRatingsBySongId(Object.fromEntries(entries.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
         }
       } catch {
         // Hands Free can still run when saved ratings are unavailable.
@@ -412,7 +409,7 @@ export function PlaylistPracticeView({
     return () => {
       cancelled = true;
     };
-  }, [livePlaylist.songs, localProgressEnabled, mode, playlist.id, progressStorage, refetchTrigger, userScopedHeaders]);
+  }, [livePlaylist.songs, localProgressEnabled, mode, playlist.id, progressStorage, refetchTrigger, userId, userScopedHeaders]);
 
   const availableAutoDrillQueue = useMemo<AutoDrillQueueItem[]>(() => {
     return displayedSongs.flatMap((song, songIndex) => {
@@ -899,15 +896,13 @@ export function PlaylistPracticeView({
     const runTransition = async () => {
       const transition = autoDrillTransition;
 
-      if (transition === 'continuous') {
-        // A mastered same-song segment should flow directly into the next segment.
-      } else if (autoDrillState === 'repeating' || transition === 'again') {
+      if (autoDrillState === 'repeating' || transition === 'again') {
         setAutoDrillMessage('Again');
       } else if (transition === 'previous') {
         setAutoDrillMessage('Previous');
       } else if (transition === 'quick') {
         setAutoDrillMessage('Next');
-      } else {
+      } else if (transition !== 'continuous') {
         setAutoDrillMessage(currentAutoDrillItem.song.title);
       }
 
@@ -1418,9 +1413,7 @@ export function PlaylistPracticeView({
                     breadcrumbRootLabel={HANDS_FREE_LABEL}
                     onBreadcrumbRootClick={stopAutoDrill}
                     onNextSong={handleNextAutoDrillSong}
-                    segmentPrerollMs={autoDrillTransition === 'full' && currentAutoDrillItem.segmentIndex === 0
-                      ? currentAutoDrillItem.segment.startMs
-                      : autoDrillTransition === 'continuous' ? 0 : AUTO_DRILL_PREROLL_MS}
+                    segmentPrerollMs={AUTO_DRILL_PREROLL_MS}
                     preferredAudioVersion={preferredAudioVersion}
                     onPreferredAudioVersionChange={onPreferredAudioVersionChange}
                     collapseLyricLineBreaks={collapseLyricLineBreaks}

@@ -3,11 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { formatError } from "../../../_errors";
 import { getRatingsForSong, getSongById, getSegmentsBySongId, saveRatings, markSongPracticed, updateMemoryReview } from '../../../../../db/queries';
 import { resolveEffectiveRequestUserId } from '../../../_user';
-
-const userScopedHeaders = {
-  'Cache-Control': 'private, no-store',
-  Vary: 'X-User-ID',
-};
+import { matchesProgressUser, privateDataHeaders } from '../../../../lib/clientCacheScope';
 
 function isValidRating(value: unknown): value is 1 | 2 | 3 | 4 | 5 {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 5;
@@ -27,7 +23,7 @@ export async function GET(
     }
 
     const ratings = await getRatingsForSong(id, userId);
-    return NextResponse.json({ ratings }, { headers: userScopedHeaders });
+    return NextResponse.json({ ratings }, { headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error('Error fetching ratings:', error);
     return NextResponse.json(formatError(error), { status: 500 });
@@ -40,6 +36,7 @@ export async function POST(
 ) {
   try {
     const userId = await resolveEffectiveRequestUserId(request);
+    if (!matchesProgressUser(request, userId)) return NextResponse.json({ error: "Account changed" }, { status: 409 });
     const { id } = await params;
     const song = await getSongById(id, userId);
 
@@ -100,7 +97,7 @@ export async function POST(
       await markSongPracticed(id, userId, new Date());
     }
 
-    return new NextResponse(null, { status: 204, headers: userScopedHeaders });
+    return new NextResponse(null, { status: 204, headers: privateDataHeaders(userId) });
   } catch (error) {
     console.error('Error saving ratings:', error);
     return NextResponse.json(formatError(error), { status: 500 });

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VocalExercise } from "../lib/vocalExercise";
 import { withUserIdHeader } from "../lib/userContext";
+import { isResponseForAnotherUser } from "../lib/clientCacheScope";
 
 type WarmupAudioVersion = "part" | "blend";
 type WarmupCompletionStatus = "completed" | "skipped" | "stopped" | "restarted";
@@ -165,7 +166,8 @@ function ExerciseWorkspace({ userId, isAdmin }: { userId: string; isAdmin: boole
     let cancelled = false;
     void (async () => {
       try {
-        const response = await fetch("/api/exercises", { cache: "no-store" });
+        const response = await fetch("/api/exercises", withUserIdHeader({ cache: "no-store" }, userId));
+        if (isResponseForAnotherUser(response, userId)) throw new Error("Account changed");
         if (!response.ok) throw new Error("Could not load warmups");
         const payload = await response.json() as { exercises?: VocalExercise[] };
         const recorded = (payload.exercises ?? [])
