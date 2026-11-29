@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRecallQueue, openingLyricCue, scheduleRecall, type RecallHistory, type RecallPlaylist } from "./recallReview";
+import { buildRecallQueue, lyricInitials, scheduleRecall, type RecallHistory, type RecallPlaylist } from "./recallReview";
 
 const NOW = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -26,8 +26,8 @@ describe("recall review queue", () => {
     const alpha = song("Alpha", 4);
     const beta = song("Beta", 4);
     const history: RecallHistory = new Map([
-      ["Beta-1", { dueAt: NOW - DAY, cleanStreak: 2 }],
-      ["Beta-0", { dueAt: NOW + DAY, cleanStreak: 2 }],
+      ["Beta-1:lyrics", { dueAt: NOW - DAY, cleanStreak: 2 }],
+      ["Beta-0:lyrics", { dueAt: NOW + DAY, cleanStreak: 2 }],
     ]);
     const queue = buildRecallQueue([
       { id: "one", name: "First concert", isRetired: false, songs: [alpha] },
@@ -43,7 +43,7 @@ describe("recall review queue", () => {
   it("uses the existing schedule when a section returns to active playlists", () => {
     const playlist = { id: "one", name: "Concert", isRetired: false, songs: [song("Alpha", 1)] };
     const dueAt = NOW + DAY;
-    const history: RecallHistory = new Map([["Alpha-0", { dueAt, cleanStreak: 1 }]]);
+    const history: RecallHistory = new Map([["Alpha-0:lyrics", { dueAt, cleanStreak: 1 }]]);
     expect(buildRecallQueue([{ ...playlist, isRetired: true }], history, NOW)).toEqual({ items: [], nextDueAt: null });
     expect(buildRecallQueue([playlist], history, NOW)).toEqual({ items: [], nextDueAt: dueAt });
     expect(buildRecallQueue([playlist], history, dueAt).items.map(({ segment }) => segment.id)).toEqual(["Alpha-0"]);
@@ -70,6 +70,23 @@ describe("recall review queue", () => {
       segment: { id: first.id, lyricText: "" },
     });
   });
+
+  it("queues separate contour and lyric activities and gives contour priority", () => {
+    const contourSong = {
+      ...song("Choir", 2),
+      segments: song("Choir", 2).segments.map((segment) => ({
+        ...segment,
+        pitchContourNotes: [{ id: `note-${segment.id}`, timeOffsetMs: 0, lane: 0.5, durationMs: 500 }],
+      })),
+    };
+    const queue = buildRecallQueue([
+      { id: "active", name: "Current", isRetired: false, songs: [contourSong] },
+    ], new Map(), NOW);
+
+    expect(queue.items.map(({ activity, segment }) => [activity, segment.id])).toEqual([
+      ["contour", "Choir-0"], ["contour", "Choir-1"], ["lyrics", "Choir-0"], ["lyrics", "Choir-1"],
+    ]);
+  });
 });
 
 it("spaces successful recalls farther apart and resets the streak after a miss or shaky recall", () => {
@@ -81,8 +98,7 @@ it("spaces successful recalls farther apart and resets the streak after a miss o
   expect(scheduleRecall("shaky", second, NOW)).toEqual({ dueAt: NOW + 360 * MINUTE, cleanStreak: 0 });
 });
 
-it("shows an opening cue without exposing the whole answer", () => {
-  expect(openingLyricCue("S-A-T-B\n\nCome and behold Him")).toBe("Come and behold…");
-  expect(openingLyricCue("Amen")).toBe("A…");
-  expect(openingLyricCue("S-A")).toBe("");
+it("shows the first letter of every lyric word while preserving punctuation and lines", () => {
+  expect(lyricInitials("Come and behold Him,\njoy to the world!")).toBe("C·· B··· H··,\nj·· t· t·· w····!");
+  expect(lyricInitials("S-A-T-B")).toBe("S-A-T-B");
 });

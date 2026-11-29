@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useAudioPlayer } from "../hooks/useAudioPlayer";
 import { isScopedResponse } from "../lib/clientCacheScope";
+import { PitchContourThumbnail } from "./PitchContourThumbnail";
 import {
   buildRecallQueue,
-  openingLyricCue,
+  lyricInitials,
+  recallScheduleKey,
   readRecallHistory,
   recordRecall,
   type RecallItem,
@@ -64,27 +66,32 @@ function ReviewAudio({ url, startMs, endMs }: { url: string; startMs: number; en
 
 function RecallCard({ item, onAdvance }: { item: RecallItem; onAdvance: (result?: RecallResult) => void }) {
   const [revealed, setRevealed] = useState(false);
-  const { segment, song, playlists, audioUrl } = item;
+  const { segment, song, playlists, audioUrl, activity } = item;
   const hasLyrics = Boolean(segment.lyricText.trim());
-  const cue = revealed ? "" : openingLyricCue(segment.lyricText);
+  const contourNotes = segment.pitchContourNotes ?? [];
   return (
     <div className="space-y-3">
       <div>
         <h3 className="text-lg font-semibold text-slate-900">{song.title}</h3>
         <p className="text-sm text-slate-600">
-          Section {segment.label || segment.order + 1} · {playlists.map(({ name }) => name).join(" · ")}
+          Section {segment.label || segment.order + 1} · {activity === "contour" ? "Melodic contour" : "Lyrics"} · {playlists.map(({ name }) => name).join(" · ")}
         </p>
       </div>
       <div className="space-y-3 rounded-lg bg-slate-50 p-3 text-slate-800">
         {revealed ? (
           <>
-            {hasLyrics && <p className="whitespace-pre-wrap">{segment.lyricText}</p>}
+            {activity === "contour" ? (
+              <PitchContourThumbnail notes={contourNotes} segmentDurationMs={Math.max(1, segment.endMs - segment.startMs)} className="h-20" />
+            ) : <p className="whitespace-pre-wrap">{segment.lyricText}</p>}
             {audioUrl && <ReviewAudio url={audioUrl} startMs={segment.startMs} endMs={segment.endMs} />}
           </>
         ) : (
           <>
-            <p>{hasLyrics ? "Recall the lyrics and melody before revealing the answer." : "Recall the melody before revealing the answer."}</p>
-            {cue && <p className="font-medium">{cue}</p>}
+            <p>{activity === "contour"
+              ? "Recall the melodic contour. Hum or trace its shape, then reveal it."
+              : "Recall the lyrics before revealing the answer."}</p>
+            {activity === "lyrics" && hasLyrics && <p className="whitespace-pre-wrap font-medium">{lyricInitials(segment.lyricText)}</p>}
+            {activity === "contour" && audioUrl && <ReviewAudio url={audioUrl} startMs={segment.startMs} endMs={segment.endMs} />}
           </>
         )}
       </div>
@@ -142,7 +149,7 @@ export function PlaylistRecallReview({ request, userId }: { request: ReviewReque
   const item = state.phase === "review" ? state.queue.items[state.index] : undefined;
   const advance = (result?: RecallResult) => {
     if (state.phase !== "review" || !item) return;
-    const saved = result ? recordRecall(userId, item.segment.id, result) : false;
+    const saved = result ? recordRecall(userId, recallScheduleKey(item.segment.id, item.activity), result) : false;
     if (result && !saved) setStorageError(true);
     setState({ ...state, index: state.index + 1, saved: state.saved + Number(saved) });
   };

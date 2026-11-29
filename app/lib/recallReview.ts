@@ -2,6 +2,7 @@ import type { Playlist, Segment, Song } from "../types";
 import { resolvePreferredAudioUrl } from "./audioUrls";
 
 export type RecallResult = "missed" | "shaky" | "clean";
+export type RecallActivity = "contour" | "lyrics";
 
 interface RecallSchedule {
   dueAt: number;
@@ -9,7 +10,10 @@ interface RecallSchedule {
 }
 
 export type RecallHistory = Map<string, RecallSchedule>;
-type RecallSegment = Pick<Segment, "id" | "order" | "label" | "lyricText" | "startMs" | "endMs">;
+export function recallScheduleKey(segmentId: string, activity: RecallActivity): string {
+  return `${segmentId}:${activity}`;
+}
+type RecallSegment = Pick<Segment, "id" | "order" | "label" | "lyricText" | "startMs" | "endMs" | "pitchContourNotes">;
 type RecallSong = Pick<Song, "id" | "title" | "audioUrl" | "alternateAudioUrl"> & {
   segments: Array<Omit<RecallSegment, "lyricText"> & { lyricText: string | null }>;
 };
@@ -19,6 +23,7 @@ export interface RecallItem {
   song: Pick<Song, "id" | "title">;
   segment: RecallSegment;
   audioUrl: string;
+  activity: RecallActivity;
   playlists: Array<Pick<Playlist, "id" | "name">>;
 }
 
@@ -79,7 +84,7 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
     if (isRetired) continue;
     for (const song of songs) {
       const songAudio = resolvePreferredAudioUrl(song);
-      for (const { id: segmentId, order, label, lyricText: lyrics, startMs, endMs } of song.segments) {
+      for (const { id: segmentId, order, label, lyricText: lyrics, startMs, endMs, pitchContourNotes = [] } of song.segments) {
         const audioUrl = startMs >= 0 && endMs > startMs ? songAudio : "";
         const lyricText = lyrics ?? "";
         if (!lyricText.trim() && !audioUrl) continue;
@@ -87,8 +92,9 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
         if (!existing) {
           bySegment.set(segmentId, {
             song: { id: song.id, title: song.title },
-            segment: { id: segmentId, order, label, lyricText, startMs, endMs },
+            segment: { id: segmentId, order, label, lyricText, startMs, endMs, pitchContourNotes },
             audioUrl,
+            activity: "lyrics",
             playlists: [{ id, name }],
           });
         } else if (!existing.playlists.some((playlist) => playlist.id === id)) {
@@ -100,28 +106,33 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
 
   const bySong = new Map<string, RecallItem[]>();
   let nextDueAt: number | null = null;
-  const dueAt = (item: RecallItem) => history.get(item.segment.id)?.dueAt ?? now;
-  for (const item of bySegment.values()) {
-    const due = dueAt(item);
-    if (due > now) {
-      nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
-      continue;
+  const dueAt = (item: RecallItem) => history.get(recallScheduleKey(item.segment.id, item.activity))?.dueAt ?? now;
+  for (const section of bySegment.values()) {
+    const activities: RecallItem[] = [];
+    if (section.segment.pitchContourNotes?.length) activities.push({ ...section, activity: "contour" });
+    if (section.segment.lyricText.trim()) activities.push({ ...section, activity: "lyrics" });
+    for (const item of activities) {
+      const due = dueAt(item);
+      if (due > now) {
+        nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+        continue;
+      }
+      const items = bySong.get(item.song.id) ?? [];
+      items.push(item);
+      bySong.set(item.song.id, items);
     }
-    const sections = bySong.get(item.song.id) ?? [];
-    sections.push(item);
-    bySong.set(item.song.id, sections);
   }
 
   const groups = Array.from(bySong.values());
   for (const group of groups) {
-    group.sort((a, b) => dueAt(a) - dueAt(b) || a.segment.order - b.segment.order || a.segment.id.localeCompare(b.segment.id));
+    group.sort((a, b) => dueAt(a) - dueAt(b) || activityPriority(a) - activityPriority(b) || a.segment.order - b.segment.order || a.segment.id.localeCompare(b.segment.id));
   }
 
   const items: RecallItem[] = [];
   for (let round = 0; round < SESSION_SIZE && items.length < SESSION_SIZE; round++) {
     const roundItems = groups.filter((group) => round < group.length).map((group) => group[round]);
     if (roundItems.length === 0) break;
-    roundItems.sort((a, b) => dueAt(a) - dueAt(b) || a.song.title.localeCompare(b.song.title) || a.song.id.localeCompare(b.song.id));
+    roundItems.sort((a, b) => dueAt(a) - dueAt(b) || activityPriority(a) - activityPriority(b) || a.song.title.localeCompare(b.song.title) || a.song.id.localeCompare(b.song.id));
     if (roundItems.length > 1 && roundItems[0].song.id === items.at(-1)?.song.id) {
       [roundItems[0], roundItems[1]] = [roundItems[1], roundItems[0]];
     }
@@ -130,14 +141,17 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
   return { items, nextDueAt };
 }
 
-export function openingLyricCue(lyrics: string): string {
-  const opening = lyrics.split(/\r?\n/).map((line) => line.trim())
-    .find((line) => line && !/^[SATB](?:\s*[-–/]\s*[SATB])*$/.test(line));
-  if (!opening) return "";
+function activityPriority(item: RecallItem) {
+  return item.activity === "contour" ? 0 : 1;
+}
 
-  const words = opening.split(/\s+/);
-  const cue = words.length === 1
-    ? Array.from(words[0])[0]
-    : words.slice(0, Math.min(3, words.length - 1)).join(" ");
-  return `${cue}…`;
+export function lyricInitials(lyrics: string): string {
+  const characters = Array.from(lyrics);
+  return characters.map((character, index) => {
+    if (!/\p{L}/u.test(character)) return character;
+    const previous = characters[index - 1];
+    return index === 0 || !previous || !/[\p{L}\p{N}']/u.test(previous)
+      ? character
+      : "·";
+  }).join("");
 }
