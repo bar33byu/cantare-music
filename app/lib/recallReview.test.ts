@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRecallQueue, lyricInitials, scheduleRecall, type RecallHistory, type RecallPlaylist } from "./recallReview";
+import { buildRecallQueue, midiAnswerKeyContourNotes, revealLyricsAtLevel, scheduleRecall, type RecallHistory, type RecallPlaylist } from "./recallReview";
 
 const NOW = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -71,6 +71,31 @@ describe("recall review queue", () => {
     });
   });
 
+  it("falls back to an audio melody activity when MIDI contours are unavailable", () => {
+    const audioSong = { ...song("Audio", 1), audioUrl: "https://example.com/part.mp3" };
+    const queue = buildRecallQueue([
+      { id: "active", name: "Current", isRetired: false, songs: [audioSong] },
+    ], new Map(), NOW);
+    expect(queue.items.map(({ activity }) => activity)).toEqual(["melody", "lyrics"]);
+  });
+
+  it("converts MIDI answer keys into section contour notes", () => {
+    const notes = midiAnswerKeyContourNotes({
+      segmentId: "section",
+      midiSourceId: "midi",
+      alignmentId: "alignment",
+      taps: [],
+      notes: [
+        { segmentId: "section", sourceWholeSongNoteIndex: 2, segmentLocalStartTimeSeconds: 0.25, midiPitch: 60, pitchName: "C4", movementFromPrevious: "start", midiDurationSeconds: 0.1, effectiveDurationSeconds: 0.1 },
+        { segmentId: "section", sourceWholeSongNoteIndex: 3, segmentLocalStartTimeSeconds: 0.75, midiPitch: 64, pitchName: "E4", movementFromPrevious: "up", midiDurationSeconds: 0.2, effectiveDurationSeconds: 0.2 },
+      ],
+    });
+    expect(notes.section).toEqual([
+      { id: "review-midi-section-2", timeOffsetMs: 250, durationMs: 100, lane: 0 },
+      { id: "review-midi-section-3", timeOffsetMs: 750, durationMs: 200, lane: 1 },
+    ]);
+  });
+
   it("queues separate contour and lyric activities and gives contour priority", () => {
     const contourSong = {
       ...song("Choir", 2),
@@ -98,7 +123,11 @@ it("spaces successful recalls farther apart and resets the streak after a miss o
   expect(scheduleRecall("shaky", second, NOW)).toEqual({ dueAt: NOW + 360 * MINUTE, cleanStreak: 0 });
 });
 
-it("shows the first letter of every lyric word while preserving punctuation and lines", () => {
-  expect(lyricInitials("Come and behold Him,\njoy to the world!")).toBe("C·· B··· H··,\nj·· t· t·· w····!");
-  expect(lyricInitials("S-A-T-B")).toBe("S-A-T-B");
+it("progressively reveals lyric letters while preserving punctuation and lines", () => {
+  const lyrics = "Come and behold Him,\njoy to the world!";
+  expect(revealLyricsAtLevel(lyrics, 0)).toBe("•••• ••• •••••• •••,\n••• •• ••• •••••!");
+  expect(revealLyricsAtLevel(lyrics, 1)).toBe("C••• a•• b••••• H••,\nj•• t• t•• w••••!");
+  expect(revealLyricsAtLevel(lyrics, 50)).toBe("Co•• a•• beh••• H••,\njo• to th• wor••!");
+  expect(revealLyricsAtLevel(lyrics, 100)).toBe(lyrics);
+  expect(revealLyricsAtLevel("S-A-T-B", 1)).toBe("S-A-T-B");
 });

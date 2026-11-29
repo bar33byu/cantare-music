@@ -20,7 +20,7 @@ function playlist(id: string, name: string) {
 
 beforeEach(() => localStorage.clear());
 
-it("reveals answers on request and saves only explicit grades in the current account", async () => {
+it("progressively reveals lyrics and saves explicit grades in the current account", async () => {
   const first = playlist("first", "First");
   const second = playlist("second", "Second");
   const archived = { id: "old", isRetired: true };
@@ -29,16 +29,19 @@ it("reveals answers on request and saves only explicit grades in the current acc
     { headers: privateDataHeaders("alice") }
   ));
   const open = () => fireEvent.click(screen.getByRole("button", { name: "Review Due" }));
-  const reveal = () => fireEvent.click(screen.getByRole("button", { name: "Reveal answer" }));
   render(<PlaylistRecallReview userId="alice" request={request} />);
 
   expect(request).not.toHaveBeenCalled();
   open();
   await screen.findByRole("heading", { name: "First song" });
   expect(request).not.toHaveBeenCalledWith("/api/playlists/old", expect.anything());
-  expect(screen.getByText("Try to remember…")).toBeInTheDocument();
+  expect(screen.getByText("••• •• ••••••• •••• ••••")).toBeInTheDocument();
   expect(screen.queryByText("Try to remember this whole line")).not.toBeInTheDocument();
-  reveal();
+  const revealSlider = screen.getByRole("slider", { name: "Reveal lyrics" });
+  expect(screen.getByRole("button", { name: "From memory" })).toBeInTheDocument();
+  fireEvent.change(revealSlider, { target: { value: "1" } });
+  expect(screen.getByText("T•• t• r••••••• t••• w•••• l•••")).toBeInTheDocument();
+  fireEvent.change(revealSlider, { target: { value: "100" } });
   expect(screen.getByText("Try to remember this whole line")).toBeInTheDocument();
   expect(readRecallHistory("alice").size).toBe(0);
   fireEvent.click(screen.getByRole("button", { name: "From memory" }));

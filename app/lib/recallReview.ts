@@ -1,8 +1,9 @@
 import type { Playlist, Segment, Song } from "../types";
 import { resolvePreferredAudioUrl } from "./audioUrls";
+import type { MidiSegmentAnswerKey } from "./midiGuidedTapPractice";
 
 export type RecallResult = "missed" | "shaky" | "clean";
-export type RecallActivity = "contour" | "lyrics";
+export type RecallActivity = "contour" | "melody" | "lyrics";
 
 interface RecallSchedule {
   dueAt: number;
@@ -15,6 +16,7 @@ export function recallScheduleKey(segmentId: string, activity: RecallActivity): 
 }
 type RecallSegment = Pick<Segment, "id" | "order" | "label" | "lyricText" | "startMs" | "endMs" | "pitchContourNotes">;
 type RecallSong = Pick<Song, "id" | "title" | "audioUrl" | "alternateAudioUrl"> & {
+  hasMidiContour?: boolean;
   segments: Array<Omit<RecallSegment, "lyricText"> & { lyricText: string | null }>;
 };
 export type RecallPlaylist = Pick<Playlist, "id" | "name" | "isRetired"> & { songs: RecallSong[] };
@@ -110,6 +112,7 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
   for (const section of bySegment.values()) {
     const activities: RecallItem[] = [];
     if (section.segment.pitchContourNotes?.length) activities.push({ ...section, activity: "contour" });
+    else if (section.audioUrl) activities.push({ ...section, activity: "melody" });
     if (section.segment.lyricText.trim()) activities.push({ ...section, activity: "lyrics" });
     for (const item of activities) {
       const due = dueAt(item);
@@ -142,16 +145,42 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
 }
 
 function activityPriority(item: RecallItem) {
-  return item.activity === "contour" ? 0 : 1;
+  return item.activity === "lyrics" ? 1 : 0;
 }
 
-export function lyricInitials(lyrics: string): string {
-  const characters = Array.from(lyrics);
-  return characters.map((character, index) => {
-    if (!/\p{L}/u.test(character)) return character;
-    const previous = characters[index - 1];
-    return index === 0 || !previous || !/[\p{L}\p{N}']/u.test(previous)
-      ? character
-      : "·";
-  }).join("");
+export function revealLyricsAtLevel(lyrics: string, level: number): string {
+  const progress = Math.max(0, Math.min(100, level)) / 100;
+  return lyrics.replace(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu, (word) => {
+    const characters = Array.from(word);
+    const letterCount = characters.filter((character) => /[\p{L}\p{N}]/u.test(character)).length;
+    const revealCount = progress === 1 ? letterCount : Math.floor((letterCount - 1) * progress) + (progress > 0 ? 1 : 0);
+    let revealed = 0;
+    return characters.map((character) => {
+      if (!/[\p{L}\p{N}]/u.test(character)) return character;
+      const visible = revealed < revealCount;
+      revealed++;
+      return visible ? character : "•";
+    }).join("");
+  });
+}
+
+export function midiAnswerKeyContourNotes(answerKey: MidiSegmentAnswerKey): Record<string, Segment["pitchContourNotes"]> {
+  const notesBySegment: Record<string, NonNullable<Segment["pitchContourNotes"]>> = {};
+  for (const note of answerKey.notes) {
+    const notes = notesBySegment[note.segmentId] ?? [];
+    notes.push({
+      id: `review-midi-${answerKey.segmentId}-${note.sourceWholeSongNoteIndex}`,
+      timeOffsetMs: Math.max(0, Math.round(note.segmentLocalStartTimeSeconds * 1000)),
+      durationMs: Math.max(80, Math.round(note.effectiveDurationSeconds * 1000)),
+      lane: note.midiPitch,
+    });
+    notesBySegment[note.segmentId] = notes;
+  }
+  for (const notes of Object.values(notesBySegment)) {
+    const pitches = notes.map((note) => note.lane);
+    const minPitch = Math.min(...pitches);
+    const pitchRange = Math.max(1, Math.max(...pitches) - minPitch);
+    for (const note of notes) note.lane = (note.lane - minPitch) / pitchRange;
+  }
+  return notesBySegment;
 }
