@@ -19,6 +19,7 @@ import { SongContourReferenceView } from "./components/SongContourReferenceView"
 import { StorageDataView } from "./components/StorageDataView";
 import { apiCacheName, canReadPrivateSnapshot, isResponseForAnotherUser, isScopedResponse } from "./lib/clientCacheScope";
 import { observeDataUsage, recordLocalCacheHit, recordWorkerDataSample } from "./lib/dataUsage";
+import { flushHandsFreeDiagnostics } from "./lib/handsFreeDiagnostics";
 import { clearLocalJsonCache } from "./lib/localJsonCache";
 import { invalidatePracticeRatings } from "./lib/practiceRatingsCache";
 import { makeSession } from "./lib/factories";
@@ -1770,6 +1771,10 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   }, [currentHash, hashRoutingReady]);
 
   useEffect(() => {
+    void flushHandsFreeDiagnostics();
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined") {
       return;
     }
@@ -2139,6 +2144,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
         <div className="mx-auto max-w-4xl">
           <PlaylistPracticeView
             playlist={selectedPlaylist}
+            diagnosticBuild={`${buildInfo.version}:${buildInfo.commitSha?.slice(0, 12) ?? "local"}`}
             userId={activeUserId}
             persistProgress={!playlistPracticeReadOnly}
             sharedPlaylistId={playlistPracticeReadOnly ? selectedPlaylist.id : undefined}

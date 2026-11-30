@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Playlist } from '../types';
 import * as audioPlayerHook from '../hooks/useAudioPlayer';
+import { POST as uploadHandsFreeDiagnostics } from '../api/hands-free-diagnostics/route';
 import { getAutoDrillPlaybackWarning, getLastPerformedLabel, PlaylistPracticeView } from './PlaylistPracticeView';
 
 const playlist: Playlist = {
@@ -870,8 +871,15 @@ describe('PlaylistPracticeView', () => {
     }));
     let loadRatings!: () => void;
     const ratingsLoaded = new Promise<void>((resolve) => { loadRatings = resolve; });
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    const runtimeLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/hands-free-diagnostics') {
+        const headers = new Headers(init?.headers);
+        headers.set('origin', 'https://cantare.test');
+        return uploadHandsFreeDiagnostics(new Request(`https://cantare.test${url}`, { ...init, headers }));
+      }
       if (url.endsWith('/ratings')) await ratingsLoaded;
       const songRatings = url.includes('/song-1/') ? ratings : [{ ...ratings[0], segmentId: secondSong.segments[0].id }];
       return new Response(JSON.stringify({ ratings: songRatings }), { status: 200 });
@@ -884,6 +892,7 @@ describe('PlaylistPracticeView', () => {
       currentTime = 0;
       duration: number;
       readyState = 4;
+      networkState = 1;
       paused = true;
       seeking = false;
       ended = false;
@@ -937,6 +946,12 @@ describe('PlaylistPracticeView', () => {
       expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
       const media = audioInstances[audioInstances.length - 1];
 
+      if (index === 5) {
+        expect(runtimeLog).not.toHaveBeenCalled();
+        online.mockReturnValue(true);
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+      }
+
       if (index === 2) {
         // A refresh must not move the current segment to a different place in the run.
         view.rerender(<PlaylistPracticeView {...props} playlist={{
@@ -973,6 +988,10 @@ describe('PlaylistPracticeView', () => {
           // Some players report the boundary through a pause before a time update.
           media.paused = true;
           media.dispatchEvent(new Event('pause'));
+        } else if (index === 4) {
+          // The media clock reached the boundary, but no event reached the page.
+          online.mockReturnValue(false);
+          return;
         } else {
           media.dispatchEvent(new Event('timeupdate'));
           media.dispatchEvent(new Event('ended')); // Late event must not count a second time.
@@ -980,10 +999,14 @@ describe('PlaylistPracticeView', () => {
       });
     }
 
+    expect(fetch).toHaveBeenCalledWith('/api/hands-free-diagnostics', expect.objectContaining({
+      body: expect.stringContaining('"online":false'),
+    }));
+    expect(runtimeLog).toHaveBeenCalledWith('hands-free-diagnostics', expect.stringContaining('"reason":"boundary-event-missing"'));
     expect(screen.getByTestId('auto-drill-live')).toHaveTextContent('Playlist complete.');
     expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
     expect(plays).toHaveLength(expected.length);
-  });
+  }, 15_000);
 
   it('plays unrated Auto Drill segments three times and advances on a high rating', async () => {
     const play = vi.fn();
@@ -1580,6 +1603,7 @@ describe('PlaylistPracticeView', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Alpha');
+      expect(play).toHaveBeenCalledTimes(1);
     });
 
     expect(screen.getByTestId('practice-prev-segment')).toBeDisabled();
