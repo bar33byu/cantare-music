@@ -16,6 +16,7 @@ import type { Segment, SegmentRating } from '../types';
 import type { SessionState } from '../lib/sessionReducer';
 import type { AutoDrillState, PracticeMode } from '../lib/autoDrill';
 import { getAutoDrillTargetPasses } from '../lib/autoDrill';
+import { flushHandsFreeDiagnostics, recordHandsFreeGlitch, type HandsFreeGlitch } from '../lib/handsFreeDiagnostics';
 import type { MemoryRating } from '../types';
 import { SongSortMenu } from './SongSortMenu';
 
@@ -216,6 +217,7 @@ interface PlaylistPracticeViewProps {
   preferredAudioVersion?: PreferredAudioVersion;
   onPreferredAudioVersionChange?: (version: PreferredAudioVersion) => void;
   collapseLyricLineBreaks?: boolean;
+  diagnosticBuild?: string;
   onExit: () => void;
   onManage?: () => void;
   onSelectSong: (song: Playlist["songs"][number]) => void;
@@ -234,6 +236,7 @@ export function PlaylistPracticeView({
   preferredAudioVersion = 'part',
   onPreferredAudioVersionChange,
   collapseLyricLineBreaks = false,
+  diagnosticBuild = 'unknown',
   onExit,
   onManage,
   onSelectSong,
@@ -430,6 +433,27 @@ export function PlaylistPracticeView({
   }, [displayedSongs, preferredAudioVersion]);
 
   const currentAutoDrillItem = autoDrillQueue[autoDrillIndex];
+  const handleHandsFreeGlitch = useCallback((glitch: HandsFreeGlitch) => {
+    if (!currentAutoDrillItem) return;
+    recordHandsFreeGlitch(glitch, {
+      build: diagnosticBuild,
+      song: currentAutoDrillItem.songIndex + 1,
+      segment: currentAutoDrillItem.segmentIndex + 1,
+      pass: (autoDrillCompletedPasses[currentAutoDrillItem.id] ?? 0) + 1,
+    });
+  }, [autoDrillCompletedPasses, currentAutoDrillItem, diagnosticBuild]);
+
+  useEffect(() => {
+    if (practiceMode !== 'auto-drill') return;
+    void flushHandsFreeDiagnostics();
+    window.addEventListener('online', flushHandsFreeDiagnostics);
+    const timer = window.setInterval(flushHandsFreeDiagnostics, 30_000);
+    return () => {
+      window.removeEventListener('online', flushHandsFreeDiagnostics);
+      window.clearInterval(timer);
+    };
+  }, [practiceMode]);
+
   const nextAutoDrillAudioUrl = useMemo(() => {
     if (!currentAutoDrillItem) {
       return '';
@@ -1426,6 +1450,7 @@ export function PlaylistPracticeView({
                     onSegmentPlaybackComplete={handleAutoDrillPlaybackComplete}
                     onRatingSubmitted={handleAutoDrillRatingSubmitted}
                     onAutoPlayBlocked={handleAutoDrillPlaybackBlocked}
+                    onHandsFreeGlitch={handleHandsFreeGlitch}
                     onPrevSegment={handlePrevAutoDrillSegment}
                     onNextSegment={handleNextAutoDrillSegment}
                     canUsePrevSegment={autoDrillIndex > 0}

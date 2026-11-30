@@ -15,7 +15,9 @@ const makeAudioStub = () => {
     playbackRate: 1,
     preload: 'none',
     readyState: 0,
+    networkState: 1,
     paused: true,
+    seeking: false,
     buffered,
     play: vi.fn().mockResolvedValue(undefined),
     pause: vi.fn(),
@@ -43,6 +45,46 @@ beforeEach(() => {
 });
 
 describe('useAudioPlayer', () => {
+  it('retries a stalled Hands Free pass from its last position only once and respects an app pause', async () => {
+    vi.useFakeTimers();
+    try {
+      const onHandsFreeGlitch = vi.fn();
+      const onRangeEnd = vi.fn();
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onRangeEnd, onHandsFreeGlitch }));
+      stub.readyState = 4;
+      await act(async () => result.current.play(2000, 6000));
+      act(() => {
+        stub.emit('play');
+        stub.currentTime = 3;
+        stub.readyState = 2;
+        stub.emit('waiting');
+        vi.advanceTimersByTime(250);
+      });
+
+      await act(async () => vi.advanceTimersByTime(12_000));
+      expect(stub.play).toHaveBeenCalledTimes(2);
+      expect(stub.currentTime).toBe(3);
+      expect(onHandsFreeGlitch).toHaveBeenLastCalledWith(expect.objectContaining({
+        reason: 'no-progress', retry: true, timeMs: 3000, endMs: 6000,
+      }));
+
+      await act(async () => vi.advanceTimersByTime(24_000));
+      expect(stub.play).toHaveBeenCalledTimes(2);
+      expect(onHandsFreeGlitch).toHaveBeenLastCalledWith(expect.objectContaining({ retry: false }));
+      expect(onRangeEnd).not.toHaveBeenCalled();
+
+      await act(async () => result.current.play(3000, 6000));
+      act(() => {
+        result.current.pause();
+        vi.advanceTimersByTime(24_000);
+      });
+      expect(stub.play).toHaveBeenCalledTimes(3);
+      expect(onHandsFreeGlitch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('initial state has isPlaying=false and currentMs=0', () => {
     const { result } = renderHook(() => useAudioPlayer('test.mp3', factory));
     expect(result.current.isPlaying).toBe(false);

@@ -11,6 +11,7 @@ import KnowledgeBar from "./KnowledgeBar";
 import RatingBar from "./RatingBar";
 import { AudioPlayer } from "./AudioPlayer";
 import { useAudioPlayer } from "../hooks/useAudioPlayer";
+import type { HandsFreeGlitch } from "../lib/handsFreeDiagnostics";
 import { toPlayableAudioUrl, type PreferredAudioVersion } from "../lib/audioUrls";
 import { getMasteryPercent } from "../lib/masteryColors";
 import { getGuestSongRatings, markGuestSongProgress, saveGuestSongRatings } from "../lib/guestProgress";
@@ -82,6 +83,7 @@ interface PracticeViewProps {
   onSongPlaybackComplete?: () => void;
   onRatingSubmitted?: (rating: MemoryRating) => void;
   onAutoPlayBlocked?: (message: string | null) => void;
+  onHandsFreeGlitch?: (glitch: HandsFreeGlitch) => void;
   onPrevSegment?: (options?: { wasPlaying: boolean }) => void;
   onNextSegment?: (options?: { wasPlaying: boolean }) => void;
   canUsePrevSegment?: boolean;
@@ -331,6 +333,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   onSongPlaybackComplete,
   onRatingSubmitted,
   onAutoPlayBlocked,
+  onHandsFreeGlitch,
   onPrevSegment,
   onNextSegment,
   canUsePrevSegment: canUsePrevSegmentOverride,
@@ -448,6 +451,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     seek,
     setPlaybackEndMs,
   } = useAudioPlayer(directPlaybackAudioUrl, undefined, {
+    onHandsFreeGlitch,
     onRangeEnd: () => {
       if (!isTapPracticeMode && playScope === "segment" && !pausedByUserRef.current) {
         onSegmentPlaybackComplete?.();
@@ -2134,29 +2138,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       resetTapRun: isTapPracticeMode,
     });
 
-    const autoplayRetryTimer = window.setTimeout(() => {
-      const state = playbackStateRef.current;
-      const isExpectedPlaybackState = playScope === "segment"
-        ? state.currentSegment?.id === currentSegment?.id
-        : state.currentSegment !== undefined;
-      if (
-        autoPlayTokenHandledRef.current !== autoPlayToken ||
-        playScope !== "segment" ||
-        !handsFreeViewport ||
-        isTapPracticeMode ||
-        pausedByUserRef.current ||
-        state.isPlaying ||
-        state.isBuffering ||
-        !isExpectedPlaybackState ||
-        playbackErrorRef.current
-      ) {
-        return;
-      }
-
-      startTapPracticePlayback(startMs, endMs, {
-        resetTapRun: isTapPracticeMode,
-      });
-    }, 500);
+    if (onHandsFreeGlitch) return;
 
     const blockedCheckTimer = window.setTimeout(() => {
       const state = playbackStateRef.current;
@@ -2170,19 +2152,18 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }, 1200);
 
     return () => {
-      window.clearTimeout(autoplayRetryTimer);
       window.clearTimeout(blockedCheckTimer);
     };
   }, [
     autoPlayToken,
     currentSegment,
     getSegmentStartWithPreroll,
-    handsFreeViewport,
     hasSegments,
     initialSession.currentSegmentIndex,
     initialSession.currentSongId,
     isTapPracticeMode,
     onAutoPlayBlocked,
+    onHandsFreeGlitch,
     playScope,
     session.currentSegmentIndex,
     session.currentSongId,
