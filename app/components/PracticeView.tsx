@@ -1105,10 +1105,12 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     dispatch({ type: "SET_SEGMENT_INDEX", index: targetIndex });
 
     const targetSegment = song.segments[targetIndex];
-    if (targetSegment && !isPlaying) {
+    // Hands Free's autoplay request seeks directly to the pre-roll. A second
+    // seek to the lyric boundary can interrupt that request on some players.
+    if (targetSegment && !isPlaying && !handsFreeViewport) {
       seek(targetSegment.startMs);
     }
-  }, [hasSegments, initialSession.currentSegmentIndex, isPlaying, seek, session.currentSegmentIndex, song.segments]);
+  }, [handsFreeViewport, hasSegments, initialSession.currentSegmentIndex, isPlaying, seek, session.currentSegmentIndex, song.segments]);
 
   const flushPlayedTime = React.useCallback(() => {
     if (playbackStartedAtRef.current === null) {
@@ -1960,6 +1962,12 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     setTapSessionResetToken((previous) => previous + 1);
   }, [cancelTapPracticeCountIn, dispatch, isPlaying, isTapPracticeMode, pause, seek, song.segments]);
 
+  const pauseFromControl = React.useCallback(() => {
+    cancelTapPracticeCountIn();
+    pausedByUserRef.current = true;
+    pause();
+  }, [cancelTapPracticeCountIn, pause]);
+
   const handleTogglePlay = React.useCallback(() => {
     setTransportDebug((previous) => ({
       ...previous,
@@ -1968,9 +1976,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       lastActionAt: new Date().toISOString(),
     }));
     if (isPlaying) {
-      cancelTapPracticeCountIn();
-      pausedByUserRef.current = true;
-      pause();
+      pauseFromControl();
       return;
     }
 
@@ -2016,13 +2022,38 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     isLooping,
     isPlaying,
     isTapPracticeMode,
-    pause,
+    pauseFromControl,
     playScope,
     startTapPracticePlayback,
     tapPracticePhase,
     tapPracticeCountIn,
     activeAudioVersion,
   ]);
+
+  const togglePlayRef = React.useRef(handleTogglePlay);
+  togglePlayRef.current = handleTogglePlay;
+  useEffect(() => {
+    const mediaSession = navigator.mediaSession;
+    if (!handsFreeViewport || playScope !== "segment" || !mediaSession?.setActionHandler) return;
+    const handlers: Array<["play" | "pause", MediaSessionActionHandler]> = [
+      ["play", () => {
+        if (!playbackStateRef.current.isPlaying) togglePlayRef.current();
+      }],
+      ["pause", pauseFromControl],
+    ];
+    const registered: Array<"play" | "pause"> = [];
+    for (const [action, handler] of handlers) {
+      try {
+        mediaSession.setActionHandler(action, handler);
+        registered.push(action);
+      } catch {
+        // Some browsers only support a subset of the media actions.
+      }
+    }
+    return () => {
+      for (const action of registered) mediaSession.setActionHandler(action, null);
+    };
+  }, [handsFreeViewport, pauseFromControl, playScope]);
 
   const handleSeekSong = React.useCallback((ms: number) => {
     setTransportDebug((previous) => ({

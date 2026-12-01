@@ -45,6 +45,72 @@ beforeEach(() => {
 });
 
 describe('useAudioPlayer', () => {
+  it('resumes a ready audio element that briefly played and paused after the Hands Free seek', async () => {
+    vi.useFakeTimers();
+    try {
+      const onHandsFreeGlitch = vi.fn();
+      const onRangeEnd = vi.fn();
+      let clock = 0;
+      const writeClock = vi.fn((seconds: number) => { clock = seconds; });
+      Object.defineProperty(stub, 'currentTime', { get: () => clock, set: writeClock });
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onRangeEnd, onHandsFreeGlitch }));
+      stub.readyState = 4;
+
+      await act(async () => result.current.play(2000, 6000));
+      act(() => {
+        stub.emit('play');
+        stub.emit('waiting');
+        stub.emit('seeked');
+        stub.emit('playing');
+        clock = 2.16;
+        stub.emit('pause');
+        vi.advanceTimersByTime(250);
+      });
+
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(stub.play).toHaveBeenCalledTimes(2);
+      expect(writeClock).toHaveBeenCalledExactlyOnceWith(2);
+      expect(onHandsFreeGlitch).toHaveBeenCalledWith(expect.objectContaining({
+        reason: 'unexpected-pause', retry: true, timeMs: 2160, endMs: 6000,
+      }));
+      expect(onRangeEnd).not.toHaveBeenCalled();
+
+      act(() => {
+        stub.emit('play');
+        clock = 6;
+        stub.emit('timeupdate');
+      });
+      expect(onRangeEnd).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a settled native pause paused outside the Hands Free startup window', async () => {
+    vi.useFakeTimers();
+    try {
+      const onHandsFreeGlitch = vi.fn();
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onHandsFreeGlitch }));
+      stub.readyState = 4;
+      await act(async () => result.current.play(1000, 9000));
+      act(() => {
+        stub.emit('play');
+        stub.emit('waiting');
+        stub.emit('playing');
+        stub.currentTime = 4;
+        stub.emit('pause');
+        vi.advanceTimersByTime(250);
+      });
+      await act(async () => vi.advanceTimersByTime(12_000));
+      expect(stub.play).toHaveBeenCalledTimes(1);
+      expect(onHandsFreeGlitch).toHaveBeenCalledWith(expect.objectContaining({
+        reason: 'unexpected-pause', retry: false, timeMs: 4000,
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retries a stalled Hands Free pass from its last position only once and respects an app pause', async () => {
     vi.useFakeTimers();
     try {

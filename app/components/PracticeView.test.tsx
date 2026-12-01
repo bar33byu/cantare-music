@@ -452,6 +452,53 @@ describe("PracticeView", () => {
     expect(screen.getByTestId("hands-free-audio-loading-progress")).toHaveAttribute("aria-valuenow", "42");
   });
 
+  it("routes native Hands Free play and pause through the active segment controls", async () => {
+    const handlers = new Map<string, MediaSessionActionHandler | null>();
+    const original = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
+    Object.defineProperty(navigator, "mediaSession", {
+      configurable: true,
+      value: {
+        setActionHandler(action: string, handler: MediaSessionActionHandler | null) {
+          handlers.set(action, handler);
+        },
+      },
+    });
+    try {
+      const playbackState = {
+        isPlaying: true,
+        isReady: true,
+        currentMs: 1700,
+        durationMs: 12000,
+        playbackError: null,
+        debugInfo: {},
+        play: mockPlay,
+        pause: mockPause,
+        seek: mockSeek,
+        setPlaybackEndMs: mockSetPlaybackEndMs,
+      };
+      mockUseAudioPlayer.mockImplementation(() => playbackState);
+      const song = makeSong();
+      const session = makeSession(song);
+      const view = render(
+        <PracticeView song={song} initialSession={session} handsFreeViewport playScope="segment" />
+      );
+      await waitFor(() => expect(screen.queryByTestId("ratings-loading-skeleton")).not.toBeInTheDocument());
+      act(() => handlers.get("pause")?.({ action: "pause" }));
+      expect(mockPause).toHaveBeenCalledTimes(1);
+
+      playbackState.isPlaying = false;
+      view.rerender(<PracticeView song={song} initialSession={session} handsFreeViewport playScope="segment" />);
+      act(() => handlers.get("play")?.({ action: "play" }));
+      expect(mockPlay).toHaveBeenCalledWith(1700, song.segments[0].endMs);
+      view.unmount();
+      expect(handlers.get("play")).toBeNull();
+      expect(handlers.get("pause")).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(navigator, "mediaSession", original);
+      else Reflect.deleteProperty(navigator, "mediaSession");
+    }
+  });
+
   it("switches to the compact two-column practice shell on short landscape screens", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 844 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 390 });
@@ -781,7 +828,7 @@ describe("PracticeView", () => {
     }, { timeout: 2500 });
   });
 
-  it("auto-plays the updated segment when the initial session index changes", async () => {
+  it("starts the next Hands Free segment with a single seek to its pre-roll", async () => {
     const song = makeSong();
     const session = { ...makeSession(song), currentSegmentIndex: 0 };
     const { rerender } = render(
@@ -789,6 +836,8 @@ describe("PracticeView", () => {
         song={song}
         initialSession={session}
         playScope="segment"
+        handsFreeViewport
+        segmentPrerollMs={3000}
         autoPlayToken={1}
       />
     );
@@ -797,20 +846,24 @@ describe("PracticeView", () => {
       expect(screen.queryByTestId("ratings-loading-skeleton")).not.toBeInTheDocument();
     });
     expect(mockPlay).toHaveBeenCalledWith(0, 4000);
+    mockSeek.mockClear();
 
     rerender(
       <PracticeView
         song={song}
         initialSession={{ ...session, currentSegmentIndex: 1 }}
         playScope="segment"
+        handsFreeViewport
+        segmentPrerollMs={3000}
         autoPlayToken={2}
       />
     );
 
     await waitFor(() => {
       expect(screen.getByTestId("segment-counter")).toHaveTextContent("Segment 2 of 3");
-      expect(mockPlay).toHaveBeenLastCalledWith(3500, 8000);
+      expect(mockPlay).toHaveBeenLastCalledWith(1000, 8000);
     });
+    expect(mockSeek).not.toHaveBeenCalled();
   });
 
   it("does not report segment completion from stale end-position time during token replays", async () => {
