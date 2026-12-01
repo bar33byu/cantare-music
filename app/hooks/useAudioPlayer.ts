@@ -73,6 +73,7 @@ const defaultFactory: AudioFactory = (url) => new Audio(url);
 const monitoredEvents = new Set<string>(playbackEvents);
 const HANDS_FREE_STALL_MS = 12_000;
 const HANDS_FREE_BOUNDARY_GRACE_MS = 300;
+const HANDS_FREE_STARTUP_PAUSE_MS = 1_500;
 
 function mediaMs(seconds: number) {
   return Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
@@ -278,7 +279,9 @@ export function useAudioPlayer(
     setIsBuffering(audio.readyState < 3);
     lastErrorRef.current = null;
     setPlaybackError(null);
-    pendingSeekMsRef.current = startMs;
+    const resumeInPlace = retry && audio.paused && audio.readyState > 0 && !audio.seeking &&
+      pendingSeekMsRef.current === null && Math.abs(audio.currentTime * 1000 - startMs) < 25;
+    pendingSeekMsRef.current = resumeInPlace ? null : startMs;
     rangeEndHandledRef.current = false;
     endMsRef.current = Number.isFinite(endMs) ? endMs : 0;
     if (!retry) {
@@ -299,8 +302,10 @@ export function useAudioPlayer(
       updateDebugInfo(audio, 'load');
     }
     audio.playbackRate = playbackRateRef.current;
-    applyCurrentTime(audio, startMs, 'seek-before-play');
-    setCurrentMs(startMs);
+    if (!resumeInPlace) {
+      applyCurrentTime(audio, startMs, 'seek-before-play');
+      setCurrentMs(startMs);
+    }
     updateDebugInfo(audio, 'play-attempt');
     setDebugInfo((previous) => ({
       ...previous,
@@ -417,12 +422,20 @@ export function useAudioPlayer(
         range.progressed = true;
         range.reportedOffline = false;
       }
-      const pausedBeforeStart = audio.paused && !range.progressed && !seeking && audio.readyState >= 3;
-      const timeout = pausedBeforeStart ? 1_500 : HANDS_FREE_STALL_MS;
+      const pausedAndReady = audio.paused && !seeking && audio.readyState >= 3;
+      // A seek can start rendering, advance briefly, and then pause. Treat
+      // this as part of startup if the new pass was still settling its buffer.
+      const pausedDuringStartup = pausedAndReady && (
+        !range.progressed || (
+          range.lastMs - range.startMs <= HANDS_FREE_STARTUP_PAUSE_MS &&
+          range.events.includes('waiting')
+        )
+      );
+      const timeout = pausedDuringStartup ? HANDS_FREE_STARTUP_PAUSE_MS : HANDS_FREE_STALL_MS;
       if (now - range.lastProgressAt < timeout || document.hidden) return;
 
       // A native pause after playback began may come from a hardware control.
-      const nativePause = audio.paused && range.progressed && !seeking && audio.readyState >= 3;
+      const nativePause = pausedAndReady && !pausedDuringStartup;
       const reason = audio.paused && !seeking ? 'unexpected-pause' : 'no-progress';
       if (!navigator.onLine && !nativePause) {
         if (!range.reportedOffline) reportGlitch(audio, reason);
