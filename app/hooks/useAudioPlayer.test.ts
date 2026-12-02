@@ -45,6 +45,117 @@ beforeEach(() => {
 });
 
 describe('useAudioPlayer', () => {
+  it('rewinds a buffered repeat without pausing and recovers from an unexpected pause offline', async () => {
+    vi.useFakeTimers();
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    try {
+      const repeatRange = { startMs: 2000, endMs: 6000 };
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { repeatRange }));
+      stub.readyState = 4;
+      await act(async () => result.current.play(0, 6000));
+      act(() => {
+        stub.emit('play');
+        stub.currentTime = 6;
+        stub.emit('timeupdate');
+      });
+      expect(stub.currentTime).toBe(2);
+      expect(stub.pause).not.toHaveBeenCalled();
+      expect(stub.play).toHaveBeenCalledTimes(1);
+      expect(result.current.isPlaying).toBe(true);
+      expect(result.current.endedCount).toBe(0);
+
+      // Some players pause after a rewind even with a fully ready buffer.
+      act(() => {
+        stub.currentTime = 2.12;
+        stub.emit('pause');
+        vi.advanceTimersByTime(250);
+      });
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(stub.play).toHaveBeenCalledTimes(2);
+      expect(stub.currentTime).toBe(2.12);
+
+      act(() => result.current.pause());
+      act(() => vi.advanceTimersByTime(15_000));
+      expect(stub.pause).toHaveBeenCalledTimes(1);
+      expect(stub.play).toHaveBeenCalledTimes(2);
+    } finally {
+      online.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays from the repeat lead-in again when the recording itself ends', async () => {
+    const onRangeEnd = vi.fn();
+    const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, {
+      repeatRange: { startMs: 3000, endMs: 12_000 },
+      onRangeEnd,
+    }));
+    await act(async () => result.current.play(3000, 12_000));
+    await act(async () => {
+      stub.emit('play');
+      stub.currentTime = 12;
+      stub.emit('ended');
+    });
+    expect(stub.play).toHaveBeenCalledTimes(2);
+    expect(stub.currentTime).toBe(3);
+    expect(onRangeEnd).not.toHaveBeenCalled();
+    expect(result.current.endedCount).toBe(0);
+  });
+
+  it('stops at the handoff deadline and reports when no next range is supplied', async () => {
+    vi.useFakeTimers();
+    try {
+      const onRangeEnd = vi.fn(() => true);
+      const onHandsFreeGlitch = vi.fn();
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onRangeEnd, onHandsFreeGlitch }));
+      stub.readyState = 4;
+      await act(async () => result.current.play(1000, 4000));
+      act(() => {
+        stub.emit('play');
+        stub.currentTime = 4;
+        stub.emit('timeupdate');
+        stub.emit('timeupdate');
+      });
+      expect(stub.pause).not.toHaveBeenCalled();
+      expect(onRangeEnd).toHaveBeenCalledTimes(1);
+      act(() => vi.advanceTimersByTime(250));
+      expect(stub.pause).toHaveBeenCalledTimes(1);
+      expect(result.current.isPlaying).toBe(false);
+      expect(onHandsFreeGlitch).toHaveBeenCalledWith(expect.objectContaining({
+        reason: 'handoff-timeout', retry: false, endMs: 4000,
+      }));
+      expect(onRangeEnd).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a hidden playback stall once and waits for the page to return before retrying', async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const onHandsFreeGlitch = vi.fn();
+      const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onHandsFreeGlitch }));
+      stub.readyState = 4;
+      await act(async () => result.current.play(1000, 6000));
+      act(() => vi.advanceTimersByTime(5000));
+      expect(stub.play).toHaveBeenCalledTimes(1);
+      expect(onHandsFreeGlitch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        reason: 'unexpected-pause', retry: false,
+      }));
+
+      hidden.mockReturnValue(false);
+      await act(async () => vi.advanceTimersByTime(250));
+      expect(stub.play).toHaveBeenCalledTimes(2);
+      expect(onHandsFreeGlitch).toHaveBeenLastCalledWith(expect.objectContaining({
+        reason: 'unexpected-pause', retry: true,
+      }));
+    } finally {
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('resumes a ready audio element that briefly played and paused after the Hands Free seek', async () => {
     vi.useFakeTimers();
     try {

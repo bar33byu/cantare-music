@@ -781,16 +781,19 @@ export function PlaylistPracticeView({
       setAutoDrillTransition('again');
       setAutoDrillState('repeating');
       setAutoDrillMessage('Again');
-      return;
+      return true;
     }
 
     advanceAutoDrillSegment(currentAutoDrillItem, {
       continueWithoutPrompt: activeRating === 5,
     });
+    return autoDrillQueue[autoDrillIndex + 1]?.song.id === currentAutoDrillItem.song.id;
   }, [
     advanceAutoDrillSegment,
     autoDrillCompletedPasses,
+    autoDrillIndex,
     autoDrillPlayToken,
+    autoDrillQueue,
     autoDrillState,
     currentAutoDrillItem,
     practiceMode,
