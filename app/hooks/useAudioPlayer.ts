@@ -53,8 +53,10 @@ export interface AudioDebugInfo {
 type AudioFactory = (url: string) => HTMLAudioElement;
 
 interface UseAudioPlayerOptions {
-  onRangeEnd?: () => void;
+  // True means the controller is about to request another range on this source.
+  onRangeEnd?: () => boolean | void;
   onHandsFreeGlitch?: (glitch: HandsFreeGlitch) => void;
+  repeatRange?: { startMs: number; endMs: number };
 }
 
 interface MonitoredRange {
@@ -63,8 +65,9 @@ interface MonitoredRange {
   lastProgressAt: number;
   boundaryObservedAt: number | null;
   progressed: boolean;
+  repeating: boolean;
   retried: boolean;
-  reportedOffline: boolean;
+  reportedWhileWaiting: boolean;
   stopped: boolean;
   events: PlaybackEvent[];
 }
@@ -74,9 +77,31 @@ const monitoredEvents = new Set<string>(playbackEvents);
 const HANDS_FREE_STALL_MS = 12_000;
 const HANDS_FREE_BOUNDARY_GRACE_MS = 300;
 const HANDS_FREE_STARTUP_PAUSE_MS = 1_500;
+const SAME_SOURCE_HANDOFF_MS = 250;
 
 function mediaMs(seconds: number) {
   return Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : 0;
+}
+
+function glitchSnapshot(
+  audio: HTMLAudioElement,
+  range: MonitoredRange,
+  endMs: number,
+  reason: HandsFreeGlitch["reason"],
+  retry: boolean
+): HandsFreeGlitch {
+  return {
+    reason,
+    retry,
+    timeMs: mediaMs(audio.currentTime),
+    endMs: Math.max(0, Math.round(endMs)),
+    durationMs: mediaMs(audio.duration),
+    readyState: audio.readyState,
+    networkState: audio.networkState,
+    seeking: audio.seeking,
+    mediaErrorCode: audio.error?.code ?? 0,
+    events: [...range.events],
+  };
 }
 
 function getPlaybackErrorMessage(error: unknown): string {
@@ -147,6 +172,7 @@ export function useAudioPlayer(
   const playRequestIdRef = useRef(0);
   const endMsRef = useRef<number>(0);
   const rangeEndHandledRef = useRef(false);
+  const handoffTimerRef = useRef<number | null>(null);
   const monitoredRangeRef = useRef<MonitoredRange | null>(null);
   const pendingSeekMsRef = useRef<number | null>(null);
   const pendingPlayRangeRef = useRef<{ startMs: number; endMs: number } | null>(null);
@@ -210,18 +236,13 @@ export function useAudioPlayer(
   const reportGlitch = useCallback((audio: HTMLAudioElement, reason: HandsFreeGlitch["reason"], retry = false) => {
     const range = monitoredRangeRef.current;
     if (!range || range.stopped) return;
-    optionsRef.current.onHandsFreeGlitch?.({
-      reason,
-      retry,
-      timeMs: mediaMs(audio.currentTime),
-      endMs: Math.max(0, Math.round(endMsRef.current)),
-      durationMs: mediaMs(audio.duration),
-      readyState: audio.readyState,
-      networkState: audio.networkState,
-      seeking: audio.seeking,
-      mediaErrorCode: audio.error?.code ?? 0,
-      events: [...range.events],
-    });
+    optionsRef.current.onHandsFreeGlitch?.(glitchSnapshot(audio, range, endMsRef.current, reason, retry));
+  }, []);
+
+  const cancelHandoff = useCallback(() => {
+    if (handoffTimerRef.current === null) return;
+    window.clearTimeout(handoffTimerRef.current);
+    handoffTimerRef.current = null;
   }, []);
 
   const updateLoadProgress = useCallback((audio: HTMLAudioElement) => {
@@ -269,7 +290,15 @@ export function useAudioPlayer(
     [updateDebugInfo]
   );
 
-  const startPlayback = useCallback((audio: HTMLAudioElement, startMs: number, endMs: number, retry = false) => {
+  const startPlayback = useCallback((
+    audio: HTMLAudioElement,
+    startMs: number,
+    endMs: number,
+    mode: 'play' | 'retry' | 'repeat' = 'play'
+  ) => {
+    cancelHandoff();
+    const retry = mode === 'retry';
+    const keepPlaying = mode === 'repeat' && !audio.paused && !audio.ended;
     const playRequestId = playRequestIdRef.current + 1;
     playRequestIdRef.current = playRequestId;
 
@@ -285,14 +314,17 @@ export function useAudioPlayer(
     rangeEndHandledRef.current = false;
     endMsRef.current = Number.isFinite(endMs) ? endMs : 0;
     if (!retry) {
-      monitoredRangeRef.current = optionsRef.current.onHandsFreeGlitch && endMsRef.current > 0 ? {
+      const { onHandsFreeGlitch, repeatRange } = optionsRef.current;
+      const monitorRange = onHandsFreeGlitch || repeatRange?.endMs === endMsRef.current;
+      monitoredRangeRef.current = monitorRange && endMsRef.current > 0 ? {
         startMs,
         lastMs: startMs,
         lastProgressAt: Date.now(),
         boundaryObservedAt: null,
         progressed: false,
+        repeating: mode === 'repeat',
         retried: false,
-        reportedOffline: false,
+        reportedWhileWaiting: false,
         stopped: false,
         events: [],
       } : null;
@@ -305,6 +337,10 @@ export function useAudioPlayer(
     if (!resumeInPlace) {
       applyCurrentTime(audio, startMs, 'seek-before-play');
       setCurrentMs(startMs);
+    }
+    if (keepPlaying && !audio.paused) {
+      updateDebugInfo(audio, 'range-repeated');
+      return;
     }
     updateDebugInfo(audio, 'play-attempt');
     setDebugInfo((previous) => ({
@@ -379,25 +415,48 @@ export function useAudioPlayer(
         if (monitoredRangeRef.current) monitoredRangeRef.current.stopped = true;
       }
     }
-  }, [applyCurrentTime, reportGlitch, updateDebugInfo]);
+  }, [applyCurrentTime, cancelHandoff, reportGlitch, updateDebugInfo]);
 
   const finishPlayback = useCallback((audio: HTMLAudioElement, naturalEnd: boolean) => {
-    const hadBoundary = endMsRef.current > 0;
+    const completedEndMs = endMsRef.current;
+    const completedRange = monitoredRangeRef.current;
+    const { onRangeEnd, onHandsFreeGlitch, repeatRange } = optionsRef.current;
+    if (repeatRange && repeatRange.endMs === completedEndMs && repeatRange.startMs < completedEndMs) {
+      startPlayback(audio, repeatRange.startMs, completedEndMs, 'repeat');
+      return;
+    }
     endMsRef.current = 0;
     rangeEndHandledRef.current = true;
     monitoredRangeRef.current = null;
     playRequestIdRef.current += 1;
-    if (!naturalEnd) audio.pause();
-    setIsPlaying(false);
-    setIsBuffering(false);
     setEndedCount((previous) => previous + 1);
     updateDebugInfo(audio, naturalEnd ? 'ended' : 'range-ended');
-    if (hadBoundary) optionsRef.current.onRangeEnd?.();
-  }, [updateDebugInfo]);
+    const expectsSameSource = completedEndMs > 0 && onRangeEnd?.() === true;
+    const stop = () => {
+      if (!audio.paused && !naturalEnd) audio.pause();
+      setIsPlaying(false);
+      setIsBuffering(false);
+    };
+    if (!expectsSameSource) {
+      stop();
+      return;
+    }
 
-  const monitorHandsFree = Boolean(options.onHandsFreeGlitch);
+    // Let React commit the next range without issuing a pause on the same
+    // element. The deadline bounds how far the old range can keep playing.
+    if (naturalEnd || audio.paused) stop();
+    handoffTimerRef.current = window.setTimeout(() => {
+      handoffTimerRef.current = null;
+      stop();
+      if (completedRange) {
+        onHandsFreeGlitch?.(glitchSnapshot(audio, completedRange, completedEndMs, 'handoff-timeout', false));
+      }
+    }, SAME_SOURCE_HANDOFF_MS);
+  }, [startPlayback, updateDebugInfo]);
+
+  const monitorPlaybackRange = Boolean(options.onHandsFreeGlitch || options.repeatRange);
   useEffect(() => {
-    if (!monitorHandsFree) return;
+    if (!monitorPlaybackRange) return;
     const timer = window.setInterval(() => {
       const audio = audioRef.current;
       const range = monitoredRangeRef.current;
@@ -420,7 +479,7 @@ export function useAudioPlayer(
         range.lastMs = timeMs;
         range.lastProgressAt = now;
         range.progressed = true;
-        range.reportedOffline = false;
+        range.reportedWhileWaiting = false;
       }
       const pausedAndReady = audio.paused && !seeking && audio.readyState >= 3;
       // A seek can start rendering, advance briefly, and then pause. Treat
@@ -428,18 +487,19 @@ export function useAudioPlayer(
       const pausedDuringStartup = pausedAndReady && (
         !range.progressed || (
           range.lastMs - range.startMs <= HANDS_FREE_STARTUP_PAUSE_MS &&
-          range.events.includes('waiting')
+          (range.repeating || range.events.includes('waiting'))
         )
       );
       const timeout = pausedDuringStartup ? HANDS_FREE_STARTUP_PAUSE_MS : HANDS_FREE_STALL_MS;
-      if (now - range.lastProgressAt < timeout || document.hidden) return;
+      if (now - range.lastProgressAt < timeout) return;
 
       // A native pause after playback began may come from a hardware control.
       const nativePause = pausedAndReady && !pausedDuringStartup;
       const reason = audio.paused && !seeking ? 'unexpected-pause' : 'no-progress';
-      if (!navigator.onLine && !nativePause) {
-        if (!range.reportedOffline) reportGlitch(audio, reason);
-        range.reportedOffline = true;
+      const canResumeBufferedRepeat = range.repeating && pausedDuringStartup;
+      if (document.hidden || (!navigator.onLine && !nativePause && !canResumeBufferedRepeat)) {
+        if (!range.reportedWhileWaiting) reportGlitch(audio, reason);
+        range.reportedWhileWaiting = true;
         return;
       }
       const retry = !range.retried && !nativePause;
@@ -450,10 +510,10 @@ export function useAudioPlayer(
       }
       range.retried = true;
       range.lastProgressAt = now;
-      startPlayback(audio, Math.max(range.startMs, range.lastMs), endMs, true);
+      startPlayback(audio, Math.max(range.startMs, range.lastMs), endMs, 'retry');
     }, 250);
     return () => window.clearInterval(timer);
-  }, [finishPlayback, monitorHandsFree, reportGlitch, startPlayback]);
+  }, [finishPlayback, monitorPlaybackRange, reportGlitch, startPlayback]);
 
   const flushPendingPlay = useCallback((audio: HTMLAudioElement) => {
     if (!pendingPlayRangeRef.current) {
@@ -581,6 +641,7 @@ export function useAudioPlayer(
     audio.addEventListener('pause', handlePauseDebug);
 
     return () => {
+      cancelHandoff();
       playRequestIdRef.current += 1;
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('seeked', handleSeeked);
@@ -599,9 +660,10 @@ export function useAudioPlayer(
       audio.removeEventListener('pause', handlePauseDebug);
       audio.pause();
     };
-  }, [applyCurrentTime, finishPlayback, flushPendingPlay, reportGlitch, updateDebugInfo, updateLoadProgress]);
+  }, [applyCurrentTime, cancelHandoff, finishPlayback, flushPendingPlay, reportGlitch, updateDebugInfo, updateLoadProgress]);
 
   useLayoutEffect(() => {
+    cancelHandoff();
     currentAudioUrlRef.current = audioUrl;
     if (previousAudioUrlRef.current !== audioUrl) {
       audioUrlChangeCountRef.current += 1;
@@ -654,7 +716,7 @@ export function useAudioPlayer(
       updateDebugInfo(audio, 'already-ready');
       flushPendingPlay(audio);
     }
-  }, [applyCurrentTime, audioUrl, flushPendingPlay, updateDebugInfo]);
+  }, [applyCurrentTime, audioUrl, cancelHandoff, flushPendingPlay, updateDebugInfo]);
 
   const play = useCallback((startMs: number, endMs: number) => {
     hasUserPlayIntentRef.current = true;
@@ -670,6 +732,7 @@ export function useAudioPlayer(
   }, [startPlayback, updateDebugInfo]);
 
   const pause = useCallback(() => {
+    cancelHandoff();
     const audio = audioRef.current;
     playRequestIdRef.current += 1;
     pendingPlayRangeRef.current = null;
@@ -680,7 +743,7 @@ export function useAudioPlayer(
     setIsPlaying(false);
     setIsBuffering(false);
     updateDebugInfo(audio, 'pause-call');
-  }, [updateDebugInfo]);
+  }, [cancelHandoff, updateDebugInfo]);
 
   const seek = useCallback((ms: number) => {
     const audio = audioRef.current;

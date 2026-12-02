@@ -79,7 +79,7 @@ interface PracticeViewProps {
   reducedControls?: boolean;
   showSegmentNavigationControls?: boolean;
   ratingKeysEnabled?: boolean;
-  onSegmentPlaybackComplete?: () => void;
+  onSegmentPlaybackComplete?: () => boolean | void;
   onSongPlaybackComplete?: () => void;
   onRatingSubmitted?: (rating: MemoryRating) => void;
   onAutoPlayBlocked?: (message: string | null) => void;
@@ -368,6 +368,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   const accountProgressEnabled = progressStorage === "account";
   const localProgressEnabled = progressStorage === "local";
   const ratingsEnabled = progressStorage !== "none";
+  const hasSegments = song.segments.length > 0;
+  const currentSegment = hasSegments ? song.segments[session.currentSegmentIndex] ?? null : null;
   const initialSegmentId = song.segments[initialSession.currentSegmentIndex]?.id ?? null;
   const segmentIndexRef = React.useRef(initialSession.currentSegmentIndex);
   const syncedInitialSegmentIndexRef = React.useRef(initialSession.currentSegmentIndex);
@@ -403,7 +405,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   const [tapHeatMapRefreshToken, setTapHeatMapRefreshToken] = React.useState(0);
   const [tapSessionResetToken, setTapSessionResetToken] = React.useState(0);
   const [tapPracticeCountIn, setTapPracticeCountIn] = React.useState<number | null>(null);
-  const [accuracyToast, setAccuracyToast] = React.useState<{ text: string; visible: boolean } | null>(null);
   const [tapPersistenceWarning, setTapPersistenceWarning] = React.useState<string | null>(null);
   const songTitleRef = React.useRef<HTMLSpanElement | null>(null);
   const practiceHeaderRef = React.useRef<HTMLElement | null>(null);
@@ -435,6 +436,13 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     wasPlaying: boolean;
   } | null>(null);
   const onSongPlaybackCompleteRef = React.useRef(onSongPlaybackComplete);
+  const repeatRange = useMemo(() => {
+    if (!isLooping || isTapPracticeMode || playScope !== "song" || !currentSegment) return undefined;
+    return {
+      startMs: Math.max(0, currentSegment.startMs - effectiveSegmentPrerollMs),
+      endMs: currentSegment.endMs,
+    };
+  }, [currentSegment, effectiveSegmentPrerollMs, isLooping, isTapPracticeMode, playScope]);
   const {
     isPlaying,
     isReady,
@@ -452,9 +460,10 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     setPlaybackEndMs,
   } = useAudioPlayer(directPlaybackAudioUrl, undefined, {
     onHandsFreeGlitch,
+    repeatRange,
     onRangeEnd: () => {
       if (!isTapPracticeMode && playScope === "segment" && !pausedByUserRef.current) {
-        onSegmentPlaybackComplete?.();
+        return onSegmentPlaybackComplete?.();
       }
     },
   });
@@ -471,7 +480,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     lastAction: "init",
     lastActionAt: new Date().toISOString(),
   });
-  const hasSegments = song.segments.length > 0;
   const segmentTimingSignature = useMemo(
     () => song.segments.map((segment) => `${segment.id}:${segment.startMs}-${segment.endMs}`).join("|"),
     [song.segments]
@@ -485,7 +493,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     song.segments.some((segment) => (segment.pitchContourNotes?.length ?? 0) > 0) ||
     Boolean(song.hasMidiContour)
   );
-  const currentSegment = hasSegments ? song.segments[session.currentSegmentIndex] : null;
   const activePracticeSessionRef = React.useRef<{
     id: string;
     songId: string;
@@ -495,13 +502,11 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   } | null>(null);
   const tapBarRef = React.useRef<HTMLDivElement | null>(null);
   const activeTapCaptureRef = React.useRef<ActiveTapCapture | null>(null);
-  const toastTimerRef = React.useRef<number | null>(null);
   const tapWarningTimerRef = React.useRef<number | null>(null);
   const tapCountInIntervalRef = React.useRef<number | null>(null);
   const tapCountInTimeoutRef = React.useRef<number | null>(null);
   const tapPracticeAttemptIdRef = React.useRef(0);
   const completedTapPracticeAttemptIdRef = React.useRef(0);
-  const loopHandledRef = React.useRef<string | null>(null);
   const autoPlayHandledKeyRef = React.useRef<string | null>(null);
   const autoPlayTokenHandledRef = React.useRef<number>(0);
   const playbackErrorRef = React.useRef(playbackError);
@@ -1076,7 +1081,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     autoPlayTokenHandledRef.current = 0;
     autoPlayErrorReportedRef.current = null;
     playbackCompleteNotifiedRef.current = null;
-    loopHandledRef.current = null;
     setRatingsLoading(true);
     setRatingsError(null);
     dispatch({ type: "REPLACE_SESSION", session: initialSession });
@@ -1696,17 +1700,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     return 1 - ratio;
   }, []);
 
-  const showAccuracyToast = React.useCallback((text: string) => {
-    setAccuracyToast({ text, visible: true });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setAccuracyToast(null);
-      toastTimerRef.current = null;
-    }, 1600);
-  }, []);
-
   const finalizeTapCapture = React.useCallback((endLane?: number) => {
     const capture = activeTapCaptureRef.current;
     if (!capture || !currentSegment || tapPracticePhase !== "attempting") {
@@ -1850,7 +1843,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   }, []);
 
   const resetTapPracticeRun = React.useCallback(() => {
-    loopHandledRef.current = null;
     clearTapPracticeAttempts();
     setTapSessionResetToken((previous) => previous + 1);
   }, [clearTapPracticeAttempts]);
@@ -1985,12 +1977,13 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       return;
     }
 
+    const wasPausedByUser = pausedByUserRef.current;
+    pausedByUserRef.current = false;
     if ((playScope === "segment" || isTapPracticeMode) && currentSegment) {
       const startMs = isTapPracticeMode ? currentSegment.startMs : getSegmentStartWithPreroll(currentSegment.startMs);
       const resumeMs = getCurrentMs?.() ?? currentMs;
-      const canResume = pausedByUserRef.current && !isTapPracticeMode &&
+      const canResume = wasPausedByUser && !isTapPracticeMode &&
         resumeMs >= startMs && resumeMs < currentSegment.endMs;
-      pausedByUserRef.current = false;
       const targetPhase = isTapPracticeMode && tapPracticePhase === "reviewing" && activeAudioVersion === "straight"
         ? "listening"
         : "attempting";
@@ -2008,7 +2001,9 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       : durationMs > 0
         ? durationMs
         : Number.POSITIVE_INFINITY;
-    const fullPieceResumeMs = durationMs > 0 && currentMs >= durationMs ? 0 : currentMs;
+    const fullPieceResumeMs = repeatRange && currentMs >= repeatRange.endMs
+      ? repeatRange.startMs
+      : durationMs > 0 && currentMs >= durationMs ? 0 : currentMs;
     startTapPracticePlayback(fullPieceResumeMs, effectiveDurationMs, {
       resetTapRun: isTapPracticeMode && fullPieceResumeMs === 0,
     });
@@ -2024,6 +2019,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     isTapPracticeMode,
     pauseFromControl,
     playScope,
+    repeatRange,
     startTapPracticePlayback,
     tapPracticePhase,
     tapPracticeCountIn,
@@ -2032,9 +2028,10 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
   const togglePlayRef = React.useRef(handleTogglePlay);
   togglePlayRef.current = handleTogglePlay;
+  const usePlatformPlaybackControls = (handsFreeViewport && playScope === "segment") || Boolean(repeatRange);
   useEffect(() => {
     const mediaSession = navigator.mediaSession;
-    if (!handsFreeViewport || playScope !== "segment" || !mediaSession?.setActionHandler) return;
+    if (!usePlatformPlaybackControls || !mediaSession?.setActionHandler) return;
     const handlers: Array<["play" | "pause", MediaSessionActionHandler]> = [
       ["play", () => {
         if (!playbackStateRef.current.isPlaying) togglePlayRef.current();
@@ -2053,7 +2050,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     return () => {
       for (const action of registered) mediaSession.setActionHandler(action, null);
     };
-  }, [handsFreeViewport, pauseFromControl, playScope]);
+  }, [pauseFromControl, usePlatformPlaybackControls]);
 
   const handleSeekSong = React.useCallback((ms: number) => {
     setTransportDebug((previous) => ({
@@ -2406,60 +2403,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }
   }, [isLooping, setPlaybackEndMs]);
 
-  // Restart the segment when playback reaches its natural end while looping.
-  // Uses pausedByUserRef to avoid restarting after an explicit user pause.
-  useEffect(() => {
-    if (!isLooping || !currentSegment) return;
-    if (isPlaying) {
-      // Reset the user-pause flag whenever playback is active.
-      pausedByUserRef.current = false;
-      loopHandledRef.current = null;
-      return;
-    }
-    if (pausedByUserRef.current) return;
-    if (currentMs >= currentSegment.endMs - 50) {
-      if (isTapPracticeMode) return;
-      const loopKey = `${currentSegment.id}:${Math.floor(currentMs)}`;
-      if (loopHandledRef.current === loopKey) {
-        return;
-      }
-      loopHandledRef.current = loopKey;
-      const attemptNotes = tapAttemptsBySegment[currentSegment.id] ?? [];
-      if (isTapPracticeMode && attemptNotes.length > 0) {
-        const loopScore = currentMidiSegmentAnswerKey
-          ? scoreTapAttemptAgainstMidiKey(
-              currentMidiSegmentAnswerKey,
-              toDirectionTaps(attemptNotes),
-              TAP_MATCH_OPTIONS.timeToleranceMs
-            )
-          : null;
-        const fallbackMatch = loopScore
-          ? null
-          : compareContourAttemptDetailed(currentCardContourNotes, attemptNotes, TAP_MATCH_OPTIONS);
-        showAccuracyToast(`Loop accuracy ${loopScore?.scorePercent ?? Math.round((fallbackMatch?.score ?? 0) * 100)}%`);
-        recordCurrentMidiContourAttempt();
-      }
-      clearTapPracticeAttempts(currentSegment.id);
-      setTapSessionResetToken((previous) => previous + 1);
-      requestPlay(getSegmentStartWithPreroll(currentSegment.startMs), currentSegment.endMs);
-    }
-  }, [
-    clearTapPracticeAttempts,
-    currentCardContourNotes,
-    currentMidiSegmentAnswerKey,
-    currentMs,
-    currentSegment,
-    getSegmentStartWithPreroll,
-    isTapPracticeMode,
-    isLooping,
-    isPlaying,
-    play,
-    recordCurrentMidiContourAttempt,
-    requestPlay,
-    showAccuracyToast,
-    tapAttemptsBySegment,
-  ]);
-
   React.useEffect(() => {
     if (isTapPracticeMode || !onSegmentPlaybackComplete || !currentSegment || isPlaying || playScope === "segment") {
       return;
@@ -2629,17 +2572,11 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     setTapSessionSummaries([]);
     setMidiSegmentAnswerKeys({});
     setLocalMidiScoreAttemptsBySegment({});
-    setAccuracyToast(null);
     activeTapCaptureRef.current = null;
-    loopHandledRef.current = null;
     setTapSessionId(null);
     tapSessionIdRef.current = null;
     clearTapPersistenceWarning();
     pendingPersistedTapsRef.current = [];
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = null;
-    }
   }, [cancelTapPracticeCountIn, clearTapPersistenceWarning, song.id]);
 
   useEffect(() => {
@@ -2650,9 +2587,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
   useEffect(() => {
     return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
       if (tapWarningTimerRef.current !== null) {
         window.clearTimeout(tapWarningTimerRef.current);
       }
@@ -2788,14 +2722,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       data-testid="practice-layout"
       className="relative flex h-dvh min-h-0 flex-col overflow-hidden bg-gray-50"
     >
-      {accuracyToast?.visible ? (
-        <div
-          data-testid="practice-accuracy-toast"
-          className="pointer-events-none fixed left-1/2 top-16 z-[120] -translate-x-1/2 rounded-full bg-slate-900/90 px-3 py-1.5 text-xs font-semibold text-white shadow-lg"
-        >
-          {accuracyToast.text}
-        </div>
-      ) : null}
       <div
         data-testid="practice-scroll-region"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"

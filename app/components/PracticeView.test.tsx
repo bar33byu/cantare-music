@@ -2400,7 +2400,7 @@ describe("PracticeView", () => {
     mockUseAudioPlayer.mockReturnValue({
       isPlaying: false,
       isReady: true,
-      currentMs: 3995,
+      currentMs: 4000,
       durationMs: 12000,
       playbackError: null,
       debugInfo: {},
@@ -2419,10 +2419,12 @@ describe("PracticeView", () => {
 
     await renderAndWaitForRatings(song);
     fireEvent.click(screen.getByTestId("mock-loop-toggle"));
-
-    await waitFor(() => {
-      expect(mockPlay).toHaveBeenCalledWith(0, 4000);
-    });
+    expect(mockUseAudioPlayer).toHaveBeenLastCalledWith(song.audioUrl, undefined, expect.objectContaining({
+      repeatRange: { startMs: 0, endMs: 4000 },
+    }));
+    expect(mockPlay).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("mock-play-toggle"));
+    expect(mockPlay).toHaveBeenCalledWith(0, 4000);
 
     expect(screen.queryByTestId("practice-accuracy-toast")).not.toBeInTheDocument();
     expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-contour-heat-miss-total", "0");

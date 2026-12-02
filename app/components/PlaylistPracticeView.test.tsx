@@ -54,6 +54,49 @@ const playlist: Playlist = {
   ],
 };
 
+function mockPlaylistAudio() {
+  const plays: Array<[string, number]> = [];
+  const pauses: Array<[string, number]> = [];
+  const audioInstances: TestAudio[] = [];
+  class TestAudio extends EventTarget {
+    src = '';
+    currentTime = 0;
+    duration = 166;
+    readyState = 4;
+    networkState = 1;
+    paused = true;
+    seeking = false;
+    ended = false;
+
+    constructor(src: string) {
+      super();
+      this.src = src;
+      audioInstances.push(this);
+    }
+
+    load() {
+      this.paused = true;
+      this.ended = false;
+    }
+
+    play() {
+      this.paused = false;
+      this.ended = false;
+      plays.push([this.src, Math.round(this.currentTime * 1000)]);
+      this.dispatchEvent(new Event('play'));
+      return Promise.resolve();
+    }
+
+    pause() {
+      pauses.push([this.src, Math.round(this.currentTime * 1000)]);
+      this.paused = true;
+      this.dispatchEvent(new Event('pause'));
+    }
+  }
+  vi.stubGlobal('Audio', TestAudio);
+  return { audioInstances, plays, pauses };
+}
+
 describe('PlaylistPracticeView', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -885,44 +928,7 @@ describe('PlaylistPracticeView', () => {
       return new Response(JSON.stringify({ ratings: songRatings }), { status: 200 });
     }));
 
-    const plays: Array<[string, number]> = [];
-    const audioInstances: TestAudio[] = [];
-    class TestAudio extends EventTarget {
-      src = '';
-      currentTime = 0;
-      duration: number;
-      readyState = 4;
-      networkState = 1;
-      paused = true;
-      seeking = false;
-      ended = false;
-
-      constructor(src: string) {
-        super();
-        this.src = src;
-        this.duration = src === secondSong.audioUrl ? 13 : 24;
-        audioInstances.push(this);
-      }
-
-      load() {
-        this.paused = true;
-        this.ended = false;
-      }
-
-      play() {
-        this.paused = false;
-        this.ended = false;
-        plays.push([this.src, Math.round(this.currentTime * 1000)]);
-        this.dispatchEvent(new Event('play'));
-        return Promise.resolve();
-      }
-
-      pause() {
-        this.paused = true;
-        this.dispatchEvent(new Event('pause'));
-      }
-    }
-    vi.stubGlobal('Audio', TestAudio);
+    const { plays, audioInstances } = mockPlaylistAudio();
 
     const props = { revalidatePlaylist: false, onExit: vi.fn(), onSelectSong: vi.fn() };
     const view = render(<PlaylistPracticeView {...props} playlist={savedPlaylist} />);
@@ -1007,6 +1013,53 @@ describe('PlaylistPracticeView', () => {
     expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument();
     expect(plays).toHaveLength(expected.length);
   }, 15_000);
+
+  it('keeps the second song playing through its first segment handoff after a song skip', async () => {
+    const first = { ...playlist.songs[1].segments[0], endMs: 23_000 };
+    const second = { ...first, id: 'seg-3', label: 'Section 2', order: 1, startMs: 24_000, endMs: 47_000 };
+    const secondSong = { ...playlist.songs[1], segments: [first, second] };
+    const ratings = [first, second].map((segment) => ({
+      id: `rating-${segment.id}`,
+      segmentId: segment.id,
+      rating: 5,
+      ratedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify({ ratings }), { status: 200 })
+    ));
+    const { plays, pauses, audioInstances } = mockPlaylistAudio();
+    render(<PlaylistPracticeView
+      playlist={{ ...playlist, songs: [playlist.songs[0], secondSong] }}
+      revalidatePlaylist={false}
+      onExit={vi.fn()}
+      onSelectSong={vi.fn()}
+    />);
+
+    fireEvent.click(screen.getByTestId('playlist-mode-auto'));
+    await waitFor(() => expect(plays).toEqual([[playlist.songs[0].audioUrl, 0]]));
+    fireEvent.keyDown(window, { key: 'p' });
+    await waitFor(() => expect(plays).toHaveLength(2));
+    expect(plays[1]).toEqual([secondSong.audioUrl, 0]);
+    expect(audioInstances).toHaveLength(1);
+    const media = audioInstances[0];
+
+    await act(async () => {
+      media.currentTime = 23;
+      media.dispatchEvent(new Event('timeupdate'));
+    });
+    await waitFor(() => expect(plays).toHaveLength(3));
+    expect(plays[2]).toEqual([secondSong.audioUrl, 21_000]);
+    expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Section 2');
+    expect(pauses).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+
+    await act(async () => {
+      media.currentTime = 47;
+      media.dispatchEvent(new Event('timeupdate'));
+    });
+    expect(pauses).toEqual([[secondSong.audioUrl, 47_000]]);
+    expect(screen.getByTestId('auto-drill-live')).toHaveTextContent('Playlist complete.');
+  });
 
   it('plays unrated Auto Drill segments three times and advances on a high rating', async () => {
     const play = vi.fn();

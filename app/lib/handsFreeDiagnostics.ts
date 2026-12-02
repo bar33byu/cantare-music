@@ -11,6 +11,7 @@ export type PlaybackEvent = typeof playbackEvents[number];
 
 export const playbackGlitchReasons = [
   "boundary-event-missing", "unexpected-pause", "no-progress", "play-blocked", "play-error", "media-error",
+  "handoff-timeout",
 ] as const;
 
 export interface HandsFreeGlitch {
