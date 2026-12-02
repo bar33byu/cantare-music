@@ -55,6 +55,8 @@ type AudioFactory = (url: string) => HTMLAudioElement;
 interface UseAudioPlayerOptions {
   // True means the controller is about to request another range on this source.
   onRangeEnd?: () => boolean | void;
+  onPlaybackStarted?: (timeMs: number) => void;
+  onPlaybackInterrupted?: (reason: 'pause' | 'buffering' | 'error') => void;
   onHandsFreeGlitch?: (glitch: HandsFreeGlitch) => void;
   repeatRange?: { startMs: number; endMs: number };
 }
@@ -375,6 +377,7 @@ export function useAudioPlayer(
             const isBenignAbort = isBenignPlayAbort(error);
             if (!isBenignAbort) {
               setPlaybackError(message);
+              optionsRef.current.onPlaybackInterrupted?.('error');
             }
             setIsPlaying(false);
             setIsBuffering(false);
@@ -400,6 +403,7 @@ export function useAudioPlayer(
       const isBenignAbort = isBenignPlayAbort(error);
       if (!isBenignAbort) {
         setPlaybackError(message);
+        optionsRef.current.onPlaybackInterrupted?.('error');
       }
       setIsPlaying(false);
       setIsBuffering(false);
@@ -549,6 +553,7 @@ export function useAudioPlayer(
     const handlePause = () => {
       syncPlaying();
       if (audio.paused) handleTimeUpdate();
+      if (audio.paused) optionsRef.current.onPlaybackInterrupted?.('pause');
     };
     const handleEnded = () => {
       if (audio.ended === false || audio.seeking || pendingSeekMsRef.current !== null || rangeEndHandledRef.current) return;
@@ -596,6 +601,7 @@ export function useAudioPlayer(
       setIsPlaying(false);
       setIsBuffering(false);
       updateDebugInfo(audio, 'error');
+      optionsRef.current.onPlaybackInterrupted?.('error');
       reportGlitch(audio, 'media-error');
       if (monitoredRangeRef.current) monitoredRangeRef.current.stopped = true;
     };
@@ -615,12 +621,16 @@ export function useAudioPlayer(
     const handleWaiting = () => {
       setIsBuffering(true);
       updateDebugInfo(audio, 'waiting');
+      optionsRef.current.onPlaybackInterrupted?.('buffering');
     };
     const handleSuspend = () => updateDebugInfo(audio, 'suspend');
     const handlePlaying = () => {
       setIsBuffering(false);
       updateLoadProgress(audio);
       updateDebugInfo(audio, 'playing');
+      if (!audio.seeking && pendingSeekMsRef.current === null) {
+        optionsRef.current.onPlaybackStarted?.(audio.currentTime * 1000);
+      }
     };
     const handlePauseDebug = () => updateDebugInfo(audio, 'pause');
 

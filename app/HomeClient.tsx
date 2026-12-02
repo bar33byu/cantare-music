@@ -4,7 +4,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef
 import Link from "next/link";
 import PracticeView from "./components/PracticeView";
 import { PlaylistBrowser } from "./components/PlaylistBrowser";
-import { PlaylistRecallReview } from "./components/PlaylistRecallReview";
+import { RecallReview } from "./components/RecallReview";
 import { PlaylistDetail } from "./components/PlaylistDetail";
 import { PlaylistPracticeView } from "./components/PlaylistPracticeView";
 import { GuestWelcomePanel } from "./components/GuestWelcomePanel";
@@ -64,6 +64,7 @@ type AppView =
   | "song_segment_editor"
   | "song_add"
   | "playlists"
+  | "review"
   | "shared"
   | "exercise"
   | "playlist_detail"
@@ -325,6 +326,7 @@ function parseHashRoute(hash: string): HashRouteState {
     view === "song_segment_editor" ||
     view === "song_add" ||
     view === "playlists" ||
+    view === "review" ||
     view === "shared" ||
     view === "exercise" ||
     view === "playlist_detail" ||
@@ -1511,7 +1513,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
   });
   const selectedAdminUserIsVisible = filteredAdminUsers.some((user) => user.id === adminSelectedUserId);
 
-  const chooseStartupView = (view: "playlists" | "library" | "shared" | "exercise") => {
+  const chooseStartupView = (view: "playlists" | "review" | "library" | "shared" | "exercise") => {
     userInteractionRevisionRef.current += 1;
     initialHashRouteAppliedRef.current = true;
     isApplyingHashRouteRef.current = false;
@@ -1596,7 +1598,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
         return;
       }
 
-      if (route.view === "shared" || route.view === "exercise") {
+      if (route.view === "shared" || route.view === "exercise" || route.view === "review") {
         setSelectedSong(null);
         setSelectedPlaylist(null);
         setActiveView(route.view);
@@ -1950,6 +1952,9 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
           <nav className="mb-6 flex gap-0 overflow-x-auto border-b border-gray-300" aria-label="Main sections">
             <button type="button" data-testid="playlists-tab" onClick={() => chooseStartupView("playlists")} className="shrink-0 px-4 py-3 font-medium text-gray-600 hover:text-gray-900">
               Playlists
+            </button>
+            <button type="button" data-testid="review-tab" onClick={() => chooseStartupView("review")} className="shrink-0 px-4 py-3 font-medium text-gray-600 hover:text-gray-900">
+              Review
             </button>
             <button type="button" data-testid="library-tab" onClick={() => chooseStartupView("library")} className="shrink-0 px-4 py-3 font-medium text-gray-600 hover:text-gray-900">
               Library
@@ -2540,6 +2545,23 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
             Playlists
           </button>
           <button
+            type="button"
+            data-testid="review-tab"
+            aria-current={activeView === "review" ? "page" : undefined}
+            onClick={() => {
+              setSelectedSong(null);
+              setSelectedPlaylist(null);
+              setActiveView("review");
+            }}
+            className={`shrink-0 px-4 py-3 font-medium transition-colors ${
+              activeView === "review"
+                ? "border-b-2 border-indigo-600 text-indigo-600"
+                : "text-gray-600 hover:text-gray-900"
+            }`}
+          >
+            Review
+          </button>
+          <button
             data-testid="library-tab"
             onClick={() => {
               setSelectedPlaylist(null);
@@ -2620,7 +2642,6 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
             {!isSignedIn ? (
               <GuestWelcomePanel className="mb-6" action={guestSignInForm} />
             ) : null}
-            <PlaylistRecallReview key={activeUserId} userId={activeUserId} request={request} />
             <PlaylistBrowser
               key={`playlists:${activeUserId}:${refreshTrigger}`}
               userId={activeUserId}
@@ -2644,6 +2665,10 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
               }}
             />
           </>
+        ) : null}
+
+        {activeView === "review" ? (
+          <RecallReview key={activeUserId} userId={activeUserId} request={request} />
         ) : null}
 
         {activeView === "shared" ? (

@@ -201,7 +201,7 @@ describe('Home page', () => {
     expect(screen.getByText('Cantare Music (Guest)')).toBeInTheDocument();
     expect(screen.queryByText('Cantare')).not.toBeInTheDocument();
     expect(screen.getByTestId('mock-playlist-browser')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Review Due' })).toBeInTheDocument();
+    expect(screen.getByTestId('review-tab')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('library-tab'));
     fireEvent.click(screen.getByTestId('mock-select-song'));
 
@@ -684,6 +684,7 @@ describe('Home page', () => {
     const tabs = screen.getByLabelText('Main sections').querySelectorAll('button');
     expect(Array.from(tabs).map((tab) => tab.textContent?.trim())).toEqual([
       'Playlists',
+      'Review',
       'Library',
       'Shared',
     ]);
@@ -707,6 +708,7 @@ describe('Home page', () => {
     const tabs = screen.getByLabelText('Main sections').querySelectorAll('button');
     expect(Array.from(tabs).map((tab) => tab.textContent?.trim())).toEqual([
       'Playlists',
+      'Review',
       'Library',
       'Shared',
       'Exercise',
@@ -715,6 +717,22 @@ describe('Home page', () => {
     fireEvent.click(exerciseTab);
     expect(await screen.findByTestId('exercise-browser')).toBeInTheDocument();
     await waitFor(() => expect(window.location.hash).toContain('view=exercise'));
+  });
+
+  it('opens the dedicated review tab and restores it from the hash', async () => {
+    const app = render(<Home />);
+    expect(await screen.findByTestId('mock-playlist-browser')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Start lyric review' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('review-tab'));
+    expect(screen.getByRole('button', { name: 'Start lyric review' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Start melody review' })).toBeInTheDocument();
+    expect(screen.queryByTestId('mock-playlist-browser')).not.toBeInTheDocument();
+    expect(window.location.hash).toBe('#view=review');
+    app.unmount();
+
+    render(<Home />);
+    expect(await screen.findByRole('heading', { name: 'Review' })).toBeInTheDocument();
+    expect(screen.getByTestId('review-tab')).toHaveAttribute('aria-current', 'page');
   });
 
   it('shows a sign-in prompt instead of warmups for a guest direct Exercise route', async () => {

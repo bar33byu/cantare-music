@@ -1,9 +1,8 @@
 import type { Playlist, Segment, Song } from "../types";
-import { resolvePreferredAudioUrl } from "./audioUrls";
 import type { MidiSegmentAnswerKey } from "./midiGuidedTapPractice";
 
 export type RecallResult = "missed" | "shaky" | "clean";
-export type RecallActivity = "contour" | "melody" | "lyrics";
+export type RecallActivity = "melody" | "lyrics";
 
 interface RecallSchedule {
   dueAt: number;
@@ -14,18 +13,24 @@ export type RecallHistory = Map<string, RecallSchedule>;
 export function recallScheduleKey(segmentId: string, activity: RecallActivity): string {
   return `${segmentId}:${activity}`;
 }
+function recallSchedule(history: RecallHistory, key: string) {
+  return history.get(key) ?? (key.endsWith(":melody") ? history.get(key.replace(/:melody$/, ":contour")) : undefined);
+}
+
 type RecallSegment = Pick<Segment, "id" | "order" | "label" | "lyricText" | "startMs" | "endMs" | "pitchContourNotes">;
-type RecallSong = Pick<Song, "id" | "title" | "audioUrl" | "alternateAudioUrl"> & {
+type RecallSong = Pick<Song, "id" | "title" | "audioUrl" | "alternateAudioUrl" | "pitchContourNotes"> & {
   hasMidiContour?: boolean;
+  masteryPercent?: number;
   segments: Array<Omit<RecallSegment, "lyricText"> & { lyricText: string | null }>;
 };
 export type RecallPlaylist = Pick<Playlist, "id" | "name" | "isRetired"> & { songs: RecallSong[] };
 
 export interface RecallItem {
-  song: Pick<Song, "id" | "title">;
+  song: Pick<RecallSong, "id" | "title" | "hasMidiContour" | "masteryPercent">;
   segment: RecallSegment;
-  audioUrl: string;
-  activity: RecallActivity;
+  partUrl: string;
+  blendUrl: string;
+  context: { before: string; after: string };
   playlists: Array<Pick<Playlist, "id" | "name">>;
 }
 
@@ -63,7 +68,7 @@ export function recordRecall(
   now = Date.now()
 ): boolean {
   const history = readRecallHistory(userId);
-  history.set(segmentId, scheduleRecall(result, history.get(segmentId), now));
+  history.set(segmentId, scheduleRecall(result, recallSchedule(history, segmentId), now));
   try {
     window.localStorage.setItem(historyKey(userId), JSON.stringify(Object.fromEntries(history)));
     return true;
@@ -80,23 +85,68 @@ export function scheduleRecall(result: RecallResult, previous: RecallSchedule | 
   return { dueAt: now + CLEAN_INTERVALS[cleanStreak - 1] * DAY, cleanStreak };
 }
 
-export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHistory, now = Date.now()) {
+function surroundingLyrics(segments: RecallSong["segments"], index: number): RecallItem["context"] {
+  const target = segments[index];
+  const words = (text: string | null) => text?.trim().split(/\s+/).filter(Boolean) ?? [];
+  const normalize = (word: string) => word.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const targetWords = words(target.lyricText).map(normalize);
+
+  const excerpt = (direction: -1 | 1) => {
+    for (let neighborIndex = index + direction; neighborIndex >= 0 && neighborIndex < segments.length; neighborIndex += direction) {
+      const neighbor = segments[neighborIndex];
+      const lines = words(neighbor.lyricText);
+      if (!lines.length) continue;
+      const normalized = lines.map(normalize);
+      let overlap = Math.min(targetWords.length, lines.length);
+      while (overlap > 0) {
+        const left = direction < 0 ? normalized.slice(-overlap) : targetWords.slice(-overlap);
+        const right = direction < 0 ? targetWords.slice(0, overlap) : normalized.slice(0, overlap);
+        if (left.every((word, wordIndex) => word === right[wordIndex])) break;
+        overlap--;
+      }
+      const overlapsInTime = neighbor.startMs < target.endMs && neighbor.endMs > target.startMs;
+      if (overlapsInTime && overlap === 0) continue;
+      const outside = direction < 0 ? lines.slice(0, lines.length - overlap) : lines.slice(overlap);
+      if (outside.length) return (direction < 0 ? outside.slice(-16) : outside.slice(0, 16)).join(" ");
+    }
+    return "";
+  };
+
+  return { before: excerpt(-1), after: excerpt(1) };
+}
+
+export function buildRecallQueue(
+  playlists: RecallPlaylist[],
+  history: RecallHistory,
+  activity: RecallActivity,
+  now = Date.now()
+) {
   const bySegment = new Map<string, RecallItem>();
   for (const { id, name, songs, isRetired } of playlists) {
     if (isRetired) continue;
     for (const song of songs) {
-      const songAudio = resolvePreferredAudioUrl(song);
-      for (const { id: segmentId, order, label, lyricText: lyrics, startMs, endMs, pitchContourNotes = [] } of song.segments) {
-        const audioUrl = startMs >= 0 && endMs > startMs ? songAudio : "";
+      const segments = [...song.segments].sort((a, b) => a.order - b.order || a.startMs - b.startMs);
+      for (const [index, segment] of segments.entries()) {
+        const { id: segmentId, order, label, lyricText: lyrics, startMs, endMs } = segment;
         const lyricText = lyrics ?? "";
-        if (!lyricText.trim() && !audioUrl) continue;
+        const playable = startMs >= 0 && endMs > startMs;
+        const partUrl = playable ? song.audioUrl?.trim() || "" : "";
+        const blendUrl = playable ? song.alternateAudioUrl?.trim() || "" : "";
+        const pitchContourNotes = activity === "lyrics" ? undefined : segment.pitchContourNotes?.length ? segment.pitchContourNotes :
+          (song.pitchContourNotes ?? []).flatMap((note) => {
+            const start = Math.max(startMs, note.absoluteMs);
+            const end = Math.min(endMs, note.absoluteMs + note.durationMs);
+            return end > start ? [{ id: note.id, timeOffsetMs: start - startMs, durationMs: end - start, lane: note.lane }] : [];
+          });
+        if (activity === "lyrics" ? !lyricText.trim() : !playable || !(partUrl || blendUrl || pitchContourNotes?.length || song.hasMidiContour)) continue;
         const existing = bySegment.get(segmentId);
         if (!existing) {
           bySegment.set(segmentId, {
-            song: { id: song.id, title: song.title },
+            song: { id: song.id, title: song.title, hasMidiContour: song.hasMidiContour, masteryPercent: song.masteryPercent },
             segment: { id: segmentId, order, label, lyricText, startMs, endMs, pitchContourNotes },
-            audioUrl,
-            activity: "lyrics",
+            partUrl,
+            blendUrl,
+            context: activity === "lyrics" ? surroundingLyrics(segments, index) : { before: "", after: "" },
             playlists: [{ id, name }],
           });
         } else if (!existing.playlists.some((playlist) => playlist.id === id)) {
@@ -108,44 +158,37 @@ export function buildRecallQueue(playlists: RecallPlaylist[], history: RecallHis
 
   const bySong = new Map<string, RecallItem[]>();
   let nextDueAt: number | null = null;
-  const dueAt = (item: RecallItem) => history.get(recallScheduleKey(item.segment.id, item.activity))?.dueAt ?? now;
-  for (const section of bySegment.values()) {
-    const activities: RecallItem[] = [];
-    if (section.segment.pitchContourNotes?.length) activities.push({ ...section, activity: "contour" });
-    else if (section.audioUrl) activities.push({ ...section, activity: "melody" });
-    if (section.segment.lyricText.trim()) activities.push({ ...section, activity: "lyrics" });
-    for (const item of activities) {
-      const due = dueAt(item);
-      if (due > now) {
-        nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
-        continue;
-      }
-      const items = bySong.get(item.song.id) ?? [];
-      items.push(item);
-      bySong.set(item.song.id, items);
+  const dueAt = (item: RecallItem) => recallSchedule(history, recallScheduleKey(item.segment.id, activity))?.dueAt ?? now;
+  for (const item of bySegment.values()) {
+    const due = dueAt(item);
+    if (due > now) {
+      nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+      continue;
     }
+    const items = bySong.get(item.song.id) ?? [];
+    items.push(item);
+    bySong.set(item.song.id, items);
   }
 
+  const priority = (a: RecallItem, b: RecallItem) => dueAt(a) - dueAt(b) || (
+    activity === "melody" ? (a.song.masteryPercent ?? 0) - (b.song.masteryPercent ?? 0) : 0
+  );
   const groups = Array.from(bySong.values());
   for (const group of groups) {
-    group.sort((a, b) => dueAt(a) - dueAt(b) || activityPriority(a) - activityPriority(b) || a.segment.order - b.segment.order || a.segment.id.localeCompare(b.segment.id));
+    group.sort((a, b) => priority(a, b) || a.segment.order - b.segment.order || a.segment.id.localeCompare(b.segment.id));
   }
 
   const items: RecallItem[] = [];
   for (let round = 0; round < SESSION_SIZE && items.length < SESSION_SIZE; round++) {
     const roundItems = groups.filter((group) => round < group.length).map((group) => group[round]);
     if (roundItems.length === 0) break;
-    roundItems.sort((a, b) => dueAt(a) - dueAt(b) || activityPriority(a) - activityPriority(b) || a.song.title.localeCompare(b.song.title) || a.song.id.localeCompare(b.song.id));
+    roundItems.sort((a, b) => priority(a, b) || a.song.title.localeCompare(b.song.title) || a.song.id.localeCompare(b.song.id));
     if (roundItems.length > 1 && roundItems[0].song.id === items.at(-1)?.song.id) {
       [roundItems[0], roundItems[1]] = [roundItems[1], roundItems[0]];
     }
     items.push(...roundItems.slice(0, SESSION_SIZE - items.length));
   }
   return { items, nextDueAt };
-}
-
-function activityPriority(item: RecallItem) {
-  return item.activity === "lyrics" ? 1 : 0;
 }
 
 export function revealLyricsAtLevel(lyrics: string, level: number): string {
