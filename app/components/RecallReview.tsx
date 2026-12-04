@@ -10,6 +10,7 @@ import {
   recallScheduleKey,
   readRecallHistory,
   recordRecall,
+  type MelodicReference,
   type RecallActivity,
   type RecallItem,
   type RecallPlaylist,
@@ -27,7 +28,7 @@ const primaryButton = "rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold 
 const secondaryButton = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50";
 const activities = {
   lyrics: { title: "Lyric memorization", button: "Start lyric review", description: "Use the lines before and after a passage to recall the words. Reveal as much as you need." },
-  melody: { title: "Melodic memory", button: "Start melody review", description: "Sing your part over the choir blend, then check it against the part recording and contour." },
+  melody: { title: "Melodic memory", button: "Start melody review", description: "Sing along with the choir blend or part recording, then check your melody." },
 } satisfies Record<RecallActivity, { title: string; button: string; description: string }>;
 
 async function loadActivePlaylists(request: ReviewRequest, userId: string, signal: AbortSignal) {
@@ -104,7 +105,7 @@ export function RecallReview({ request, userId }: { request: ReviewRequest; user
     }
   };
 
-  const loadContour = async (item: RecallItem) => {
+  const loadContour = async (item: RecallItem): Promise<MelodicReference> => {
     const { song, segment } = item;
     if (song.hasMidiContour) {
       let pending = midiBySong.current.get(song.id);
@@ -124,13 +125,13 @@ export function RecallReview({ request, userId }: { request: ReviewRequest; user
         const answerKey = (await pending)[segment.id];
         if (answerKey?.notes.length) {
           const notes = midiAnswerKeyContourNotes(answerKey)[segment.id];
-          if (notes?.length) return notes;
+          if (notes?.length) return { notes, midiNotes: answerKey.notes };
         }
       } catch {
         if (midiBySong.current.get(song.id) === pending) midiBySong.current.delete(song.id);
       }
     }
-    return segment.pitchContourNotes ?? [];
+    return { notes: segment.pitchContourNotes ?? [] };
   };
 
   const close = () => {

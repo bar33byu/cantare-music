@@ -56,7 +56,7 @@ interface UseAudioPlayerOptions {
   // True means the controller is about to request another range on this source.
   onRangeEnd?: () => boolean | void;
   onPlaybackStarted?: (timeMs: number) => void;
-  onPlaybackInterrupted?: (reason: 'pause' | 'buffering' | 'error') => void;
+  onPlaybackInterrupted?: (reason: 'pause' | 'buffering' | 'blocked' | 'error') => void;
   onHandsFreeGlitch?: (glitch: HandsFreeGlitch) => void;
   repeatRange?: { startMs: number; endMs: number };
 }
@@ -121,6 +121,10 @@ function isBenignPlayAbort(error: unknown): boolean {
     message.includes('interrupted by a call to pause') ||
     message.includes('play() request was interrupted')
   );
+}
+
+function isPlaybackBlocked(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'NotAllowedError';
 }
 
 function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
@@ -375,9 +379,10 @@ export function useAudioPlayer(
             }
             const message = getPlaybackErrorMessage(error);
             const isBenignAbort = isBenignPlayAbort(error);
+            const isBlocked = isPlaybackBlocked(error);
             if (!isBenignAbort) {
               setPlaybackError(message);
-              optionsRef.current.onPlaybackInterrupted?.('error');
+              optionsRef.current.onPlaybackInterrupted?.(isBlocked ? 'blocked' : 'error');
             }
             setIsPlaying(false);
             setIsBuffering(false);
@@ -389,7 +394,7 @@ export function useAudioPlayer(
             }));
             updateDebugInfo(audio, isBenignAbort ? 'play-aborted' : 'play-rejected');
             if (!isBenignAbort) {
-              reportGlitch(audio, error instanceof Error && error.name === 'NotAllowedError' ? 'play-blocked' : 'play-error');
+              reportGlitch(audio, isBlocked ? 'play-blocked' : 'play-error');
               if (monitoredRangeRef.current) monitoredRangeRef.current.stopped = true;
             }
           }
@@ -401,9 +406,10 @@ export function useAudioPlayer(
       }
       const message = getPlaybackErrorMessage(error);
       const isBenignAbort = isBenignPlayAbort(error);
+      const isBlocked = isPlaybackBlocked(error);
       if (!isBenignAbort) {
         setPlaybackError(message);
-        optionsRef.current.onPlaybackInterrupted?.('error');
+        optionsRef.current.onPlaybackInterrupted?.(isBlocked ? 'blocked' : 'error');
       }
       setIsPlaying(false);
       setIsBuffering(false);
@@ -415,7 +421,7 @@ export function useAudioPlayer(
       }));
       updateDebugInfo(audio, isBenignAbort ? 'play-aborted' : 'play-throw');
       if (!isBenignAbort) {
-        reportGlitch(audio, error instanceof Error && error.name === 'NotAllowedError' ? 'play-blocked' : 'play-error');
+        reportGlitch(audio, isBlocked ? 'play-blocked' : 'play-error');
         if (monitoredRangeRef.current) monitoredRangeRef.current.stopped = true;
       }
     }

@@ -34,6 +34,11 @@ export interface RecallItem {
   playlists: Array<Pick<Playlist, "id" | "name">>;
 }
 
+export interface MelodicReference {
+  notes: NonNullable<Segment["pitchContourNotes"]>;
+  midiNotes?: MidiSegmentAnswerKey["notes"];
+}
+
 const SESSION_SIZE = 5;
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;

@@ -475,6 +475,17 @@ describe('useAudioPlayer', () => {
     expect(result.current.playbackError).toBeNull();
   });
 
+  it('reports when playback needs a user gesture', async () => {
+    const onPlaybackInterrupted = vi.fn();
+    stub.play.mockRejectedValueOnce(new DOMException('Playback requires a gesture', 'NotAllowedError'));
+    const { result } = renderHook(() => useAudioPlayer('test.mp3', factory, { onPlaybackInterrupted }));
+
+    await act(async () => result.current.play(0, 4000));
+
+    expect(onPlaybackInterrupted).toHaveBeenCalledWith('blocked');
+    expect(result.current.isPlaying).toBe(false);
+  });
+
   it('updates playback rate and keeps it on the audio element', () => {
     const { result } = renderHook(() => useAudioPlayer('test.mp3', factory));
 

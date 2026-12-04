@@ -1050,12 +1050,23 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
 
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.addEventListener("message", handleServiceWorkerMessage);
-      navigator.serviceWorker.register("/cantare-audio-sw.js", { scope: "/", updateViaCache: "none" })
-        .then(() => navigator.serviceWorker.ready)
+    const serviceWorker = navigator.serviceWorker;
+    const workerPath = "/cantare-audio-sw.js";
+    if (serviceWorker && process.env.NODE_ENV === "development") {
+      // Build file URLs can be reused during development. Retire an earlier
+      // Cantare worker on this origin so it cannot serve stale chunks.
+      void serviceWorker.getRegistration().then((registration) => {
+        const worker = registration?.active ?? registration?.waiting ?? registration?.installing;
+        if (registration && worker?.scriptURL === new URL(workerPath, window.location.origin).href) {
+          return registration.unregister();
+        }
+      }).catch(() => undefined);
+    } else if (serviceWorker) {
+      serviceWorker.addEventListener("message", handleServiceWorkerMessage);
+      void serviceWorker.register(workerPath, { scope: "/", updateViaCache: "none" })
+        .then(() => serviceWorker.ready)
         .then((registration) => {
-          (registration.active ?? navigator.serviceWorker.controller)?.postMessage({
+          (registration.active ?? serviceWorker.controller)?.postMessage({
             type: navigator.onLine ? "CANTARE_FLUSH_OFFLINE_QUEUE" : "CANTARE_GET_OFFLINE_STATUS",
           });
         })
@@ -1072,7 +1083,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
       disconnectUsageObserver?.();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
-      navigator.serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
+      serviceWorker?.removeEventListener("message", handleServiceWorkerMessage);
     };
   }, []);
 

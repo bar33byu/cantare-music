@@ -1,3 +1,4 @@
+import { Blob as NodeBlob } from "node:buffer";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { privateDataHeaders } from "../lib/clientCacheScope";
@@ -7,16 +8,27 @@ import { RecallReview } from "./RecallReview";
 const players = vi.hoisted(() => new Map<string, {
   play: ReturnType<typeof vi.fn>;
   pause: ReturnType<typeof vi.fn>;
+  seek: ReturnType<typeof vi.fn>;
+  isPlaying: boolean;
+  currentMs: number;
   onPlaybackStarted?: (timeMs: number) => void;
+  onPlaybackInterrupted?: (reason: "pause" | "buffering" | "blocked" | "error") => void;
   onRangeEnd?: () => void;
 }>());
 
 vi.mock("../hooks/useAudioPlayer", () => ({
   useAudioPlayer: (url: string, _factory: undefined, options: object) => {
     const previous = players.get(url);
-    const controls = { play: previous?.play ?? vi.fn(), pause: previous?.pause ?? vi.fn(), ...options };
+    const controls = {
+      play: previous?.play ?? vi.fn(),
+      pause: previous?.pause ?? vi.fn(),
+      seek: previous?.seek ?? vi.fn(),
+      isPlaying: previous?.isPlaying ?? false,
+      currentMs: previous?.currentMs ?? 0,
+      ...options,
+    };
     players.set(url, controls);
-    return { ...controls, isPlaying: false, currentMs: 0 };
+    return Object.assign(controls, { getCurrentMs: () => controls.currentMs });
   },
 }));
 
@@ -160,32 +172,100 @@ function mockRecording() {
   return { track, getUserMedia, recordStart, revokeUrl, playVoice };
 }
 
-it("records only when the blend starts, compares from the same position, and discards the take on exit", async () => {
+it("applies the timing offset to the MIDI trace, solo playhead, and mixed replay", async () => {
+  mockRecording();
+  vi.stubGlobal("Blob", NodeBlob);
+  const sampleRate = 12_000;
+  const samples = Float32Array.from({ length: sampleRate * 6 }, (_, index) =>
+    index < sampleRate * 3 ? 0 : 0.1 * Math.sin(2 * Math.PI * 440 * index / sampleRate)
+  );
+  vi.stubGlobal("OfflineAudioContext", class {
+    async decodeAudioData() {
+      return { sampleRate, numberOfChannels: 1, length: samples.length, getChannelData: () => samples };
+    }
+  });
+  const current = playlist("current", "Current");
+  const partUrl = "https://audio.example/part.mp3";
+  Object.assign(current.songs[0], { audioUrl: partUrl, hasMidiContour: true });
+  const keys = { "current-section": {
+    segmentId: "current-section",
+    notes: [{
+      segmentId: "current-section", sourceWholeSongNoteIndex: 1, segmentLocalStartTimeSeconds: 0,
+      midiPitch: 68, pitchName: "G♯4", effectiveDurationSeconds: 2,
+    }],
+  } };
+  const request = vi.fn(async (url: string) => scoped(url === "/api/playlists" ? { playlists: [current] }
+    : url.endsWith("/midi") ? { segmentAnswerKeys: keys } : current));
+  const { container } = render(<RecallReview userId="alice" request={request} />);
+  click("Start melody review");
+  await screen.findByRole("heading", { name: "Current song" });
+  await act(async () => click("Record with part"));
+  const attempt = players.get(partUrl);
+  act(() => attempt?.onPlaybackStarted?.(2000));
+  await act(async () => attempt?.onRangeEnd?.());
+
+  const trace = await screen.findByTestId("review-take-pitch-trace");
+  click("Hear my take");
+  const voice = container.querySelector("audio")!;
+  voice.currentTime = 4;
+  fireEvent.timeUpdate(voice);
+  expect(Number(screen.getByTestId("review-take-pitch-playhead").getAttribute("x1"))).toBeCloseTo(200);
+  const offset = screen.getByRole("slider", { name: "Timing offset" });
+  fireEvent.change(offset, { target: { value: "-150" } });
+  expect(offset).toHaveAttribute("aria-valuetext", "150 ms earlier");
+  expect(trace.parentElement).toHaveAttribute("transform", "translate(-30 0)");
+  expect(Number(screen.getByTestId("review-take-pitch-playhead").getAttribute("x1"))).toBeCloseTo(170);
+  expect(localStorage.getItem("cantare:review-take-offset-ms")).toBe("-150");
+  click("Compare take with part");
+  const part = players.get(partUrl)!;
+  expect(part.play).toHaveBeenLastCalledWith(1850, 8000);
+  act(() => part.onPlaybackStarted?.(1950));
+  expect(voice.currentTime).toBeCloseTo(0.1);
+  part.isPlaying = true;
+  part.currentMs = 2100;
+  fireEvent.change(offset, { target: { value: "-200" } });
+  expect(voice.currentTime).toBeCloseTo(0.3);
+  click("Reset timing");
+  expect(offset).toHaveValue("0");
+  expect(trace.parentElement).toHaveAttribute("transform", "translate(0 0)");
+  expect(screen.getByRole("button", { name: "From memory" })).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each(["blend", "part"])("sings and records with the %s, then compares from the same position", async (accompaniment) => {
   const { track, getUserMedia, recordStart, revokeUrl, playVoice } = mockRecording();
   const current = playlist("current", "Current");
   current.songs[0].audioUrl = "https://audio.example/part.mp3";
-  current.songs[0].alternateAudioUrl = "https://audio.example/blend.mp3";
+  if (accompaniment === "blend") current.songs[0].alternateAudioUrl = "https://audio.example/blend.mp3";
+  const accompanimentUrl = current.songs[0].alternateAudioUrl || current.songs[0].audioUrl;
   const request = vi.fn(async (url: string) => scoped(url === "/api/playlists" ? { playlists: [current] } : current));
   const { container } = render(<RecallReview userId="alice" request={request} />);
   click("Start melody review");
   await screen.findByRole("heading", { name: "Current song" });
+  click("Sing with " + accompaniment);
+  expect(players.get(accompanimentUrl)?.play).toHaveBeenCalledWith(2000, 8000);
+  click("Stop attempt");
   expect(getUserMedia).not.toHaveBeenCalled();
-  click("Enable microphone");
-  await screen.findByRole("button", { name: "Record with blend" });
-  click("Record with blend");
+  await act(async () => click("Record with " + accompaniment));
+  expect(getUserMedia).toHaveBeenCalledWith({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
   expect(recordStart).not.toHaveBeenCalled();
 
-  const blend = players.get(current.songs[0].alternateAudioUrl);
-  act(() => blend?.onPlaybackStarted?.(2050));
+  const attempt = players.get(accompanimentUrl);
+  expect(attempt?.play).toHaveBeenCalledTimes(2);
+  act(() => attempt?.onPlaybackStarted?.(2050));
   expect(recordStart).toHaveBeenCalledOnce();
-  act(() => blend?.onRangeEnd?.());
+  await act(async () => attempt?.onRangeEnd?.());
   expect(track.stop).toHaveBeenCalledOnce();
-  click("Reveal answer");
+  await screen.findByRole("button", { name: "Hear my take" });
   await screen.findByText("No contour available for this section.");
+  click("Hear my take");
+  expect(playVoice).toHaveBeenCalledOnce();
   click("Compare take with part");
   const part = players.get(current.songs[0].audioUrl);
   expect(part?.play).toHaveBeenCalledWith(2050, 8000);
-  expect(playVoice).toHaveBeenCalledOnce();
+  expect(playVoice).toHaveBeenCalledTimes(2);
   const voice = container.querySelector("audio");
   expect(voice?.muted).toBe(true);
   act(() => part?.onPlaybackStarted?.(2150));
@@ -195,6 +275,26 @@ it("records only when the blend starts, compares from the same position, and dis
   click("Back to Review");
   expect(revokeUrl).toHaveBeenCalledWith("blob:review-take");
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("reuses microphone permission if the browser needs a second gesture to start playback", async () => {
+  const { track, getUserMedia, recordStart } = mockRecording();
+  const current = playlist("current", "Current");
+  const blendUrl = "https://audio.example/blend.mp3";
+  current.songs[0].alternateAudioUrl = blendUrl;
+  const request = vi.fn(async (url: string) => scoped(url === "/api/playlists" ? { playlists: [current] } : current));
+  render(<RecallReview userId="alice" request={request} />);
+  click("Start melody review");
+  await screen.findByRole("heading", { name: "Current song" });
+
+  await act(async () => click("Record with blend"));
+  act(() => players.get(blendUrl)?.onPlaybackInterrupted?.("blocked"));
+  expect(track.stop).not.toHaveBeenCalled();
+  click("Start recording");
+  act(() => players.get(blendUrl)?.onPlaybackStarted?.(2000));
+  expect(getUserMedia).toHaveBeenCalledOnce();
+  expect(players.get(blendUrl)?.play).toHaveBeenCalledTimes(2);
+  expect(recordStart).toHaveBeenCalledOnce();
 });
 
 it("releases the mic if the user leaves before the permission request resolves", async () => {
@@ -209,7 +309,7 @@ it("releases the mic if the user leaves before the permission request resolves",
   render(<RecallReview userId="alice" request={request} />);
   click("Start melody review");
   await screen.findByRole("heading", { name: "Current song" });
-  click("Enable microphone");
+  click("Record with blend");
   click("Back to Review");
   await act(async () => grant());
   expect(track.stop).toHaveBeenCalledOnce();

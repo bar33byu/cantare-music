@@ -735,6 +735,36 @@ describe('Home page', () => {
     expect(screen.getByTestId('review-tab')).toHaveAttribute('aria-current', 'page');
   });
 
+  it.each([
+    ['/cantare-audio-sw.js', true],
+    ['/another-app-worker.js', false],
+  ])('only retires the Cantare service worker in local development (%s)', async (path, shouldUnregister) => {
+    const registration = {
+      active: { scriptURL: new URL(path, window.location.origin).href },
+      unregister: vi.fn().mockResolvedValue(true),
+    };
+    const register = vi.fn();
+    const getRegistration = vi.fn().mockResolvedValue(registration);
+    const previousServiceWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    vi.stubEnv('NODE_ENV', 'development');
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration, register, removeEventListener: vi.fn() },
+    });
+    try {
+      const app = render(<Home />);
+      await act(async () => {});
+      expect(getRegistration).toHaveBeenCalled();
+      expect(register).not.toHaveBeenCalled();
+      expect(registration.unregister).toHaveBeenCalledTimes(Number(shouldUnregister));
+      app.unmount();
+    } finally {
+      if (previousServiceWorker) Object.defineProperty(navigator, 'serviceWorker', previousServiceWorker);
+      else Reflect.deleteProperty(navigator, 'serviceWorker');
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('shows a sign-in prompt instead of warmups for a guest direct Exercise route', async () => {
     window.history.replaceState(null, '', '/#view=exercise');
 
