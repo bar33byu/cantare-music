@@ -22,6 +22,10 @@ import { SongSortMenu } from './SongSortMenu';
 
 type PlaylistMode = 'practice' | 'listen' | 'auto';
 type ExplainedMode = Extract<PlaylistMode, 'listen' | 'auto'>;
+type AutoDrillTransition = {
+  kind: 'full' | 'quick' | 'previous' | 'again' | 'continuous';
+  prerollMs?: number;
+};
 const SORT_STORAGE_KEY = 'playlist-practice-sort';
 const MODE_EXPLAINER_STORAGE_KEY_PREFIX = 'playlist-practice-mode-explainer:';
 const DEFAULT_SORT: SongSortState = { key: 'date-practiced', asc: false };
@@ -264,7 +268,7 @@ export function PlaylistPracticeView({
   const [ratingsBySongId, setRatingsBySongId] = useState<Record<string, SegmentRating[]>>({});
   const [ratingsLoadedForPlaylist, setRatingsLoadedForPlaylist] = useState<string | null>(null);
   const autoDrillRunIdRef = useRef(0);
-  const [autoDrillTransition, setAutoDrillTransition] = useState<'full' | 'quick' | 'previous' | 'again' | 'continuous'>('full');
+  const [autoDrillTransition, setAutoDrillTransition] = useState<AutoDrillTransition>({ kind: 'full' });
   const autoDrillHandledCompletionRef = useRef<string | null>(null);
   const autoDrillAudioFallbackItemRef = useRef<string | null>(null);
   const [modeExplainer, setModeExplainer] = useState<ExplainedMode | null>(null);
@@ -275,6 +279,7 @@ export function PlaylistPracticeView({
   const progressStorage = progressStorageOverride ?? (persistProgress ? 'account' : 'none');
   const accountProgressEnabled = progressStorage === 'account';
   const localProgressEnabled = progressStorage === 'local';
+  const loadSongRatings = mode !== 'listen';
   const readOnlyDataUserId = !persistProgress ? livePlaylist.owner?.id : undefined;
 
   const playlistDetailRequest = useMemo(() => {
@@ -375,7 +380,7 @@ export function PlaylistPracticeView({
       return;
     }
 
-    if (mode === 'listen') {
+    if (!loadSongRatings) {
       return;
     }
 
@@ -386,24 +391,23 @@ export function PlaylistPracticeView({
     }
 
     const loadRatings = async () => {
-      try {
-        const entries = await Promise.allSettled(
-          songsWithSegments.map(async (song) => {
-            const ratings = await loadPracticeRatings(userId, song.id, () => fetch(`/api/songs/${song.id}/ratings`, {
-              headers: userScopedHeaders,
-              cache: 'no-store',
-            }));
-            return [song.id, ratings] as const;
-          })
-        );
+      const entries = await Promise.allSettled(
+        songsWithSegments.map(async (song) => {
+          const ratings = await loadPracticeRatings(userId, song.id, () => fetch(`/api/songs/${song.id}/ratings`, {
+            headers: userScopedHeaders,
+            cache: 'no-store',
+          }));
+          return [song.id, ratings] as const;
+        })
+      );
 
-        if (!cancelled) {
-          setRatingsBySongId(Object.fromEntries(entries.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
+      if (!cancelled) {
+        const loaded = entries.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+        // A failed request leaves the last known ratings intact. A successful empty list clears them.
+        if (loaded.length > 0) {
+          setRatingsBySongId((previous) => ({ ...previous, ...Object.fromEntries(loaded) }));
         }
-      } catch {
-        // Hands Free can still run when saved ratings are unavailable.
-      } finally {
-        if (!cancelled) setRatingsLoadedForPlaylist(playlist.id);
+        setRatingsLoadedForPlaylist(playlist.id);
       }
     };
 
@@ -412,7 +416,7 @@ export function PlaylistPracticeView({
     return () => {
       cancelled = true;
     };
-  }, [livePlaylist.songs, localProgressEnabled, mode, playlist.id, progressStorage, refetchTrigger, userId, userScopedHeaders]);
+  }, [livePlaylist.songs, loadSongRatings, localProgressEnabled, playlist.id, progressStorage, refetchTrigger, userId, userScopedHeaders]);
 
   const availableAutoDrillQueue = useMemo<AutoDrillQueueItem[]>(() => {
     return displayedSongs.flatMap((song, songIndex) => {
@@ -593,7 +597,7 @@ export function PlaylistPracticeView({
 
   const startAutoDrill = useCallback(() => {
     autoDrillRunIdRef.current += 1;
-    setAutoDrillTransition('full');
+    setAutoDrillTransition({ kind: 'full' });
     autoDrillHandledCompletionRef.current = null;
     setMode('auto');
     setPracticeMode('auto-drill');
@@ -676,16 +680,20 @@ export function PlaylistPracticeView({
     }
 
     const nextItem = autoDrillQueue[autoDrillIndex + 1];
-    const continuesMasteredSong = options?.continueWithoutPrompt && nextItem?.song.id === fromItem.song.id;
-    setAutoDrillTransition(continuesMasteredSong
-      ? 'continuous'
-      : nextItem?.song.id === fromItem.song.id ? 'quick' : 'full');
+    const sameSong = nextItem.song.id === fromItem.song.id;
+    const continuesMasteredSong = options?.continueWithoutPrompt && sameSong;
+    // On an automatic advance, use the gap as lead-in without replaying the previous section.
+    const gapMs = nextItem.segment.startMs - fromItem.segment.endMs;
+    setAutoDrillTransition({
+      kind: continuesMasteredSong ? 'continuous' : sameSong ? 'quick' : 'full',
+      prerollMs: sameSong ? Math.max(0, Math.min(AUTO_DRILL_PREROLL_MS, gapMs)) : undefined,
+    });
     setAutoDrillIndex((prev) => Math.min(prev + 1, Math.max(autoDrillQueue.length - 1, 0)));
     setAutoDrillState('announcing');
     setAutoDrillPlaybackWarning(null);
     setAutoDrillMessage(continuesMasteredSong
-      ? `Playing ${nextItem?.segment.label ?? ''}.`
-      : nextItem?.song.id === fromItem.song.id ? 'Next' : `${nextItem?.song.title ?? ''}`);
+      ? `Playing ${nextItem.segment.label}.`
+      : sameSong ? 'Next' : nextItem.song.title);
   }, [autoDrillIndex, autoDrillQueue]);
 
   const jumpAutoDrillSegment = useCallback((targetIndex: number, direction: 'previous' | 'next') => {
@@ -711,9 +719,9 @@ export function PlaylistPracticeView({
       ...prev,
       [targetItem.id]: 0,
     }));
-    setAutoDrillTransition(direction === 'previous'
-      ? 'previous'
-      : targetItem.song.id === currentAutoDrillItem.song.id ? 'quick' : 'full');
+    setAutoDrillTransition({
+      kind: direction === 'previous' ? 'previous' : targetItem.song.id === currentAutoDrillItem.song.id ? 'quick' : 'full',
+    });
     setAutoDrillIndex(targetIndex);
     setAutoDrillState('announcing');
     setAutoDrillPlaybackWarning(null);
@@ -743,7 +751,7 @@ export function PlaylistPracticeView({
     }
   }, [autoDrillIndex, autoDrillQueue, autoDrillState, currentAutoDrillItem, jumpAutoDrillSegment, practiceMode]);
 
-  const handleAutoDrillPlaybackComplete = useCallback(() => {
+  const handleAutoDrillPlaybackComplete = useCallback((segmentId: string, cardRating: MemoryRating | null | undefined) => {
     if (
       practiceMode !== 'auto-drill' ||
       autoDrillState !== 'playing'
@@ -756,6 +764,9 @@ export function PlaylistPracticeView({
       setAutoDrillMessage('Playlist complete.');
       return;
     }
+    if (segmentId !== currentAutoDrillItem.segment.id) {
+      return;
+    }
 
     const completionKey = `${currentAutoDrillItem.id}:${autoDrillPlayToken}`;
     if (autoDrillHandledCompletionRef.current === completionKey) {
@@ -764,11 +775,13 @@ export function PlaylistPracticeView({
     autoDrillHandledCompletionRef.current = completionKey;
 
     const completedPasses = (autoDrillCompletedPasses[currentAutoDrillItem.id] ?? 0) + 1;
-    const savedRating = (ratingsBySongId[currentAutoDrillItem.song.id] ?? [])
-      .filter((rating) => rating.segmentId === currentAutoDrillItem.segment.id)
+    const songRatings = ratingsBySongId[currentAutoDrillItem.song.id];
+    const savedRating = songRatings?.filter((rating) => rating.segmentId === segmentId)
       .sort((a, b) => Date.parse(b.ratedAt) - Date.parse(a.ratedAt))[0]?.rating;
-    const activeRating = autoDrillRunRatings[currentAutoDrillItem.id] ?? savedRating;
-    const targetPasses = getAutoDrillTargetPasses(activeRating);
+    const activeRating = autoDrillRunRatings[currentAutoDrillItem.id]
+      ?? (cardRating === undefined ? savedRating : cardRating ?? undefined);
+    const ratingsUnavailable = accountProgressEnabled && !songRatings && cardRating === undefined;
+    const targetPasses = ratingsUnavailable && activeRating === undefined ? 1 : getAutoDrillTargetPasses(activeRating);
     const shouldReplaySegment = completedPasses < targetPasses;
 
     setAutoDrillCompletedPasses((prev) => ({
@@ -778,7 +791,7 @@ export function PlaylistPracticeView({
     setAutoDrillPlaybackWarning(null);
 
     if (shouldReplaySegment) {
-      setAutoDrillTransition('again');
+      setAutoDrillTransition({ kind: 'again' });
       setAutoDrillState('repeating');
       setAutoDrillMessage('Again');
       return true;
@@ -789,6 +802,7 @@ export function PlaylistPracticeView({
     });
     return autoDrillQueue[autoDrillIndex + 1]?.song.id === currentAutoDrillItem.song.id;
   }, [
+    accountProgressEnabled,
     advanceAutoDrillSegment,
     autoDrillCompletedPasses,
     autoDrillIndex,
@@ -818,7 +832,7 @@ export function PlaylistPracticeView({
     ) {
       autoDrillAudioFallbackItemRef.current = currentAutoDrillItem.id;
       onPreferredAudioVersionChange(alternateVersion);
-      setAutoDrillTransition('again');
+      setAutoDrillTransition({ kind: 'again' });
       setAutoDrillPlaybackWarning(
         `${preferredAudioVersion === 'part' ? 'Part' : 'Blend'} audio could not load. Retrying with ${alternateVersion === 'part' ? 'Part' : 'Blend'} audio.`
       );
@@ -869,7 +883,7 @@ export function PlaylistPracticeView({
         });
         return;
       }
-      setAutoDrillTransition('again');
+      setAutoDrillTransition({ kind: 'again' });
       setAutoDrillState('repeating');
       setAutoDrillMessage('Again');
     }
@@ -921,7 +935,7 @@ export function PlaylistPracticeView({
     let cancelled = false;
 
     const runTransition = async () => {
-      const transition = autoDrillTransition;
+      const transition = autoDrillTransition.kind;
 
       if (autoDrillState === 'repeating' || transition === 'again') {
         setAutoDrillMessage('Again');
@@ -1015,8 +1029,10 @@ export function PlaylistPracticeView({
       setRefetchTrigger(prev => prev + 1);
     };
     window.addEventListener('ratingsUpdated', handleRatingsUpdated);
+    window.addEventListener('online', handleRatingsUpdated);
     return () => {
       window.removeEventListener('ratingsUpdated', handleRatingsUpdated);
+      window.removeEventListener('online', handleRatingsUpdated);
     };
   }, []);
 
@@ -1440,7 +1456,7 @@ export function PlaylistPracticeView({
                     breadcrumbRootLabel={HANDS_FREE_LABEL}
                     onBreadcrumbRootClick={stopAutoDrill}
                     onNextSong={handleNextAutoDrillSong}
-                    segmentPrerollMs={AUTO_DRILL_PREROLL_MS}
+                    segmentPrerollMs={autoDrillTransition.prerollMs ?? AUTO_DRILL_PREROLL_MS}
                     preferredAudioVersion={preferredAudioVersion}
                     onPreferredAudioVersionChange={onPreferredAudioVersionChange}
                     collapseLyricLineBreaks={collapseLyricLineBreaks}

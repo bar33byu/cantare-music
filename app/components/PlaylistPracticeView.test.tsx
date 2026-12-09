@@ -913,6 +913,7 @@ describe('PlaylistPracticeView', () => {
       ratedAt: '2026-01-01T00:00:00.000Z',
     }));
     let loadRatings!: () => void;
+    let failSecondSongRatings = false;
     const ratingsLoaded = new Promise<void>((resolve) => { loadRatings = resolve; });
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
     const runtimeLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -924,7 +925,8 @@ describe('PlaylistPracticeView', () => {
         return uploadHandsFreeDiagnostics(new Request(`https://cantare.test${url}`, { ...init, headers }));
       }
       if (url.endsWith('/ratings')) await ratingsLoaded;
-      const songRatings = url.includes('/song-1/') ? ratings : [{ ...ratings[0], segmentId: secondSong.segments[0].id }];
+      if (failSecondSongRatings && url.endsWith('/song-2/ratings')) return new Response(null, { status: 503 });
+      const songRatings = url.includes('/song-1/') ? ratings : [{ ...ratings[1], segmentId: secondSong.segments[0].id }];
       return new Response(JSON.stringify({ ratings: songRatings }), { status: 200 });
     }));
 
@@ -938,12 +940,12 @@ describe('PlaylistPracticeView', () => {
 
     const expected = [
       [firstSong.audioUrl, 0, 3000],
-      [firstSong.audioUrl, 1000, 6000], [firstSong.audioUrl, 1000, 6000],
-      [firstSong.audioUrl, 4000, 9000], [firstSong.audioUrl, 4000, 9000], [firstSong.audioUrl, 4000, 9000],
-      [firstSong.audioUrl, 7000, 12000], [firstSong.audioUrl, 7000, 12000], [firstSong.audioUrl, 7000, 12000],
-      [firstSong.audioUrl, 10000, 15000], [firstSong.audioUrl, 10000, 15000], [firstSong.audioUrl, 10000, 15000],
-      [firstSong.audioUrl, 13000, 18000], [firstSong.audioUrl, 13000, 18000], [firstSong.audioUrl, 13000, 18000],
-      [secondSong.audioUrl, 8000, 13000],
+      [firstSong.audioUrl, 3000, 6000], [firstSong.audioUrl, 1000, 6000],
+      [firstSong.audioUrl, 6000, 9000], [firstSong.audioUrl, 4000, 9000], [firstSong.audioUrl, 4000, 9000],
+      [firstSong.audioUrl, 9000, 12000], [firstSong.audioUrl, 7000, 12000], [firstSong.audioUrl, 7000, 12000],
+      [firstSong.audioUrl, 12000, 15000], [firstSong.audioUrl, 10000, 15000], [firstSong.audioUrl, 10000, 15000],
+      [firstSong.audioUrl, 15000, 18000], [firstSong.audioUrl, 13000, 18000], [firstSong.audioUrl, 13000, 18000],
+      [secondSong.audioUrl, 8000, 13000], [secondSong.audioUrl, 8000, 13000],
     ] as const;
 
     for (const [index, [src, startMs, endMs]] of expected.entries()) {
@@ -960,6 +962,7 @@ describe('PlaylistPracticeView', () => {
 
       if (index === 2) {
         // A refresh must not move the current segment to a different place in the run.
+        failSecondSongRatings = true;
         view.rerender(<PlaylistPracticeView {...props} playlist={{
           ...savedPlaylist,
           songs: [secondSong, firstSong],
@@ -1014,6 +1017,69 @@ describe('PlaylistPracticeView', () => {
     expect(plays).toHaveLength(expected.length);
   }, 15_000);
 
+  it('uses ratings recovered by the song card and distinguishes unavailable ratings from unrated segments', async () => {
+    const [firstSong, secondSong] = playlist.songs;
+    const recoveredSong = {
+      ...firstSong,
+      segments: [0, 1, 2].map((index) => ({
+        ...firstSong.segments[0],
+        id: `segment-${index}`,
+        order: index,
+        startMs: index * 5000,
+        endMs: index * 5000 + 1000,
+      })),
+    };
+    const ratings = [5, 4].map((rating, index) => ({
+      id: `rating-${index}`,
+      segmentId: recoveredSong.segments[index].id,
+      rating,
+      ratedAt: '2026-01-01T00:00:00.000Z',
+    }));
+    const fetchRatings = vi.fn()
+      .mockImplementationOnce(() => new Response(null, { status: 503 }))
+      .mockImplementation(() => Response.json({ ratings }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString();
+      if (url.endsWith('/song-1/ratings')) return fetchRatings();
+      if (url.endsWith('/song-2/ratings')) return new Response(null, { status: 503 });
+      return Response.json({ score: 0 });
+    }));
+    const { plays, audioInstances } = mockPlaylistAudio();
+    await act(async () => {
+      render(<PlaylistPracticeView
+        playlist={{ ...playlist, songs: [recoveredSong, secondSong] }}
+        revalidatePlaylist={false}
+        onExit={vi.fn()}
+        onSelectSong={vi.fn()}
+      />);
+    });
+    expect(fetchRatings).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId('playlist-mode-auto'));
+
+    const passes = [
+      [firstSong.audioUrl, 0, 1000],
+      [firstSong.audioUrl, 2000, 6000], [firstSong.audioUrl, 2000, 6000],
+      [firstSong.audioUrl, 7000, 11000], [firstSong.audioUrl, 7000, 11000], [firstSong.audioUrl, 7000, 11000],
+      [secondSong.audioUrl, 0, 1000],
+    ] as const;
+    for (const [index, [src, startMs, endMs]] of passes.entries()) {
+      await waitFor(() => expect(plays).toHaveLength(index + 1));
+      expect(plays[index]).toEqual([src, startMs]);
+      await waitFor(() => expect(screen.queryByTestId('ratings-loading-skeleton')).not.toBeInTheDocument());
+      const expectedRating = [5, 4, 4][index];
+      if (expectedRating) {
+        expect(screen.getByRole('button', { name: `Rate ${expectedRating}` })).toHaveAttribute('aria-pressed', 'true');
+      }
+      const media = audioInstances[audioInstances.length - 1];
+      await act(async () => {
+        media.currentTime = endMs / 1000;
+        media.dispatchEvent(new Event('timeupdate'));
+      });
+    }
+    expect(plays).toHaveLength(passes.length);
+    expect(screen.getByTestId('auto-drill-live')).toHaveTextContent('Playlist complete.');
+  });
+
   it('keeps the second song playing through its first segment handoff after a song skip', async () => {
     const first = { ...playlist.songs[1].segments[0], endMs: 23_000 };
     const second = { ...first, id: 'seg-3', label: 'Section 2', order: 1, startMs: 24_000, endMs: 47_000 };
@@ -1048,7 +1114,7 @@ describe('PlaylistPracticeView', () => {
       media.dispatchEvent(new Event('timeupdate'));
     });
     await waitFor(() => expect(plays).toHaveLength(3));
-    expect(plays[2]).toEqual([secondSong.audioUrl, 21_000]);
+    expect(plays[2]).toEqual([secondSong.audioUrl, 23_000]);
     expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Section 2');
     expect(pauses).toEqual([]);
     expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
@@ -1381,7 +1447,7 @@ describe('PlaylistPracticeView', () => {
     });
   });
 
-  it('plays consecutive rating-5 Hands Free segments with preroll and no prompt', async () => {
+  it('advances through adjacent and overlapping Hands Free segments without replaying their lead-in', async () => {
     const oneSongPlaylist: Playlist = {
       ...playlist,
       songs: [
@@ -1412,7 +1478,7 @@ describe('PlaylistPracticeView', () => {
               order: 2,
               label: 'Third',
               lyricText: 'Third line',
-              startMs: 6000,
+              startMs: 5900,
               endMs: 7000,
             },
           ],
@@ -1500,7 +1566,7 @@ describe('PlaylistPracticeView', () => {
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Second');
       expect(screen.getByTestId('auto-drill-live')).toHaveTextContent('Playing Second.');
-      expect(play).toHaveBeenCalledWith(2000, 6000);
+      expect(play).toHaveBeenCalledWith(5000, 6000);
       expect(play).toHaveBeenCalledTimes(2);
     });
 
@@ -1510,7 +1576,7 @@ describe('PlaylistPracticeView', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('auto-drill-current-segment')).toHaveTextContent('Third');
-      expect(play).toHaveBeenCalledWith(3000, 7000);
+      expect(play).toHaveBeenCalledWith(5900, 7000);
       expect(play).toHaveBeenCalledTimes(3);
     });
   });

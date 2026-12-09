@@ -2159,6 +2159,7 @@ export default function Home({ buildInfo }: { buildInfo: BuildInfo }) {
         {guestClaimPrompt}
         <div className="mx-auto max-w-4xl">
           <PlaylistPracticeView
+            key={JSON.stringify([activeUserId, selectedPlaylist.id, playlistPracticeReadOnly])}
             playlist={selectedPlaylist}
             diagnosticBuild={`${buildInfo.version}:${buildInfo.commitSha?.slice(0, 12) ?? "local"}`}
             userId={activeUserId}

@@ -79,7 +79,8 @@ interface PracticeViewProps {
   reducedControls?: boolean;
   showSegmentNavigationControls?: boolean;
   ratingKeysEnabled?: boolean;
-  onSegmentPlaybackComplete?: () => boolean | void;
+  // A null rating is confirmed unrated. Undefined means the ratings could not be read yet.
+  onSegmentPlaybackComplete?: (segmentId: string, rating: MemoryRating | null | undefined) => boolean | void;
   onSongPlaybackComplete?: () => void;
   onRatingSubmitted?: (rating: MemoryRating) => void;
   onAutoPlayBlocked?: (message: string | null) => void;
@@ -390,6 +391,12 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   const memoryReviewCheckedRef = React.useRef(false);
   const [ratingsLoading, setRatingsLoading] = React.useState(true);
   const [ratingsError, setRatingsError] = React.useState<string | null>(null);
+  const currentRating = currentSegment
+    ? session.ratings
+        .filter((rating) => rating.segmentId === currentSegment.id)
+        .sort((a, b) => b.ratedAt.localeCompare(a.ratedAt))[0]?.rating
+    : undefined;
+  const playbackRating = currentRating ?? (ratingsLoading || ratingsError ? undefined : null);
   const [lyricVisibilityMode, setLyricVisibilityMode] = React.useState<LyricVisibilityMode>("full");
   const [isLooping, setIsLooping] = React.useState(defaultLooping);
   const [isTapPracticeMode, setIsTapPracticeMode] = React.useState(false);
@@ -462,8 +469,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     onHandsFreeGlitch,
     repeatRange,
     onRangeEnd: () => {
-      if (!isTapPracticeMode && playScope === "segment" && !pausedByUserRef.current) {
-        return onSegmentPlaybackComplete?.();
+      if (!isTapPracticeMode && playScope === "segment" && !pausedByUserRef.current && currentSegment) {
+        return onSegmentPlaybackComplete?.(currentSegment.id, playbackRating);
       }
     },
   });
@@ -1448,16 +1455,6 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     };
   }, [accountProgressEnabled, dequeueOfflineRatings, localProgressEnabled, request, song.id, userId]);
 
-  const currentRating: MemoryRating | undefined = (() => {
-    if (!currentSegment) {
-      return undefined;
-    }
-    const segRatings = session.ratings
-      .filter((rating) => rating.segmentId === currentSegment.id)
-      .sort((a, b) => (a.ratedAt > b.ratedAt ? -1 : 1));
-    return segRatings.length > 0 ? segRatings[0].rating : undefined;
-  })();
-
   const knowledgeScore = computeKnowledgeScore(session, song);
   const masteryPercentForSegment = React.useCallback(
     (segmentId: string) => getMasteryPercent(knowledgeScore.bySegment, segmentId),
@@ -2417,8 +2414,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }
 
     playbackCompleteNotifiedRef.current = completionKey;
-    onSegmentPlaybackComplete();
-  }, [autoPlayToken, currentMs, currentSegment, isPlaying, isTapPracticeMode, onSegmentPlaybackComplete, playScope]);
+    onSegmentPlaybackComplete(currentSegment.id, playbackRating);
+  }, [autoPlayToken, currentMs, currentSegment, isPlaying, isTapPracticeMode, onSegmentPlaybackComplete, playbackRating, playScope]);
 
   React.useEffect(() => {
     if (endedCount === lastHandledEndedCountRef.current) {
