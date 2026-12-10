@@ -517,51 +517,42 @@ export function deriveSegmentAnswerKeys(
 
 export function scoreTapAttemptAgainstMidiKey(
   segmentKey: MidiSegmentAnswerKey,
-  attemptTaps: DirectionTap[],
-  timeToleranceMs: number
+  attemptTaps: DirectionTap[]
 ): TapScoreResult {
-  void timeToleranceMs;
   const sortedAttemptTaps = [...attemptTaps].sort((a, b) => a.timeOffsetMs - b.timeOffsetMs);
-  // The first tap establishes a starting point; only movement between later taps
-  // carries contour information. Align those movement sequences monotonically.
+  // The first tap anchors the contour. Later movements are aligned in order, without timing costs.
   const expectedMovements = segmentKey.taps.slice(1);
   const actualMovements = sortedAttemptTaps.slice(1);
-  // Prefer the largest ordered alignment, then correct directions. Timestamps
-  // only break otherwise equal alignments; they never change correctness.
-  type Operation = "match" | "skip-expected" | "skip-actual";
-  interface Cell { matchedPairs: number; value: number; timingDistance: number; previousExpected: number; previousActual: number; operation: Operation | null }
+  type Operation = "pair" | "missing" | "extra";
+  interface Cell {
+    errors: number;
+    paired: number;
+    operation: Operation | null;
+  }
   const rows = expectedMovements.length + 1;
   const columns = actualMovements.length + 1;
   const cells: Array<Array<Cell | null>> = Array.from({ length: rows }, () => Array(columns).fill(null));
-  cells[0][0] = { matchedPairs: 0, value: 0, timingDistance: 0, previousExpected: -1, previousActual: -1, operation: null };
-  const skipExpectedPenalty = -0.45;
-  const skipActualPenalty = -0.8;
+  cells[rows - 1][columns - 1] = { errors: 0, paired: 0, operation: null };
   const update = (row: number, column: number, candidate: Cell) => {
     const existing = cells[row][column];
-    if (!existing || candidate.matchedPairs > existing.matchedPairs || (
-      candidate.matchedPairs === existing.matchedPairs && (
-        candidate.value > existing.value || (candidate.value === existing.value && candidate.timingDistance < existing.timingDistance)
-      )
+    // Prefer fewer errors, then the alignment with fewer gaps if the cost is equal.
+    if (!existing || candidate.errors < existing.errors || (
+      candidate.errors === existing.errors && candidate.paired > existing.paired
     )) {
       cells[row][column] = candidate;
     }
   };
-  for (let row = 0; row < rows; row += 1) {
-    for (let column = 0; column < columns; column += 1) {
+  // Work backward so ties between identical directions favor the earliest pair.
+  for (let row = rows - 1; row >= 0; row -= 1) {
+    for (let column = columns - 1; column >= 0; column -= 1) {
       const cell = cells[row][column];
       if (!cell) continue;
-      if (row < expectedMovements.length) update(row + 1, column, {
-        matchedPairs: cell.matchedPairs, value: cell.value + skipExpectedPenalty, timingDistance: cell.timingDistance, previousExpected: row, previousActual: column, operation: "skip-expected",
-      });
-      if (column < actualMovements.length) update(row, column + 1, {
-        matchedPairs: cell.matchedPairs, value: cell.value + skipActualPenalty, timingDistance: cell.timingDistance, previousExpected: row, previousActual: column, operation: "skip-actual",
-      });
-      if (row < expectedMovements.length && column < actualMovements.length) {
-        const isCorrect = expectedMovements[row].direction === actualMovements[column].direction;
-        update(row + 1, column + 1, {
-          matchedPairs: cell.matchedPairs + 1, value: cell.value + (isCorrect ? 2 : -1),
-          timingDistance: cell.timingDistance + Math.abs(expectedMovements[row].timeOffsetMs - actualMovements[column].timeOffsetMs),
-          previousExpected: row, previousActual: column, operation: "match",
+      if (row > 0) update(row - 1, column, { errors: cell.errors + 1, paired: cell.paired, operation: "missing" });
+      if (column > 0) update(row, column - 1, { errors: cell.errors + 1, paired: cell.paired, operation: "extra" });
+      if (row > 0 && column > 0) {
+        const isCorrect = expectedMovements[row - 1].direction === actualMovements[column - 1].direction;
+        update(row - 1, column - 1, {
+          errors: cell.errors + (isCorrect ? 0 : 1), paired: cell.paired + 1, operation: "pair",
         });
       }
     }
@@ -569,17 +560,17 @@ export function scoreTapAttemptAgainstMidiKey(
 
   const assignments = new Map<number, number>();
   const assignedActual = new Set<number>();
-  let row = expectedMovements.length;
-  let column = actualMovements.length;
-  while (row > 0 || column > 0) {
+  let row = 0;
+  let column = 0;
+  while (row < expectedMovements.length || column < actualMovements.length) {
     const cell = cells[row][column];
     if (!cell?.operation) break;
-    if (cell.operation === "match") {
-      assignments.set(row, column);
-      assignedActual.add(column);
+    if (cell.operation === "pair") {
+      assignments.set(row + 1, column + 1);
+      assignedActual.add(column + 1);
     }
-    row = cell.previousExpected;
-    column = cell.previousActual;
+    if (cell.operation !== "extra") row += 1;
+    if (cell.operation !== "missing") column += 1;
   }
 
   const details: TapScoreResult["details"] = [];
@@ -607,10 +598,12 @@ export function scoreTapAttemptAgainstMidiKey(
 
   const totalTaps = expectedMovements.length;
   const extraTaps = Math.max(0, actualMovements.length - assignedActual.size);
-  const scoredMovementCount = assignedMovementCount + extraTaps;
-  const contourAccuracyPercent = scoredMovementCount === 0 ? 0 : Math.round((matchedTaps / scoredMovementCount) * 100);
+  const scoredMovementCount = totalTaps + extraTaps;
+  const maxAccuracy = matchedTaps === scoredMovementCount ? 100 : 99;
+  const contourAccuracyPercent = scoredMovementCount === 0
+    ? 0 : Math.min(maxAccuracy, Math.round((matchedTaps / scoredMovementCount) * 100));
   const coveragePercent = totalTaps === 0 ? 0 : Math.round((assignedMovementCount / totalTaps) * 100);
-  const insufficientData = assignedMovementCount < 2 || coveragePercent < 25;
+  const insufficientData = assignedMovementCount < Math.min(2, totalTaps) || coveragePercent < 25;
   return {
     matchedTaps,
     totalTaps,
@@ -621,14 +614,6 @@ export function scoreTapAttemptAgainstMidiKey(
     insufficientData,
     details,
   };
-}
-
-export function scoreTapAttemptProgressAgainstMidiKey(
-  segmentKey: MidiSegmentAnswerKey,
-  attemptTaps: DirectionTap[],
-  timeToleranceMs: number
-): TapScoreResult {
-  return scoreTapAttemptAgainstMidiKey(segmentKey, attemptTaps, timeToleranceMs);
 }
 
 export function buildMidiContourTapHeatMap(

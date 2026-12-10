@@ -71,6 +71,7 @@ describe('POST /api/songs/[id]/tap-sessions/[sessionId]', () => {
       songId: 'song-1',
       audioVersion: 'straight',
       mode: 'practice',
+      inputMethod: 'tap',
       segmentId: 'segment-1',
       startedAt: '2026-04-11T12:00:00.000Z',
       taps: [],
