@@ -10,12 +10,10 @@ import {
   deriveWholeSongAnswerKey,
   resumeAlignmentFromNote,
   scoreTapAttemptAgainstMidiKey,
-  scoreTapAttemptProgressAgainstMidiKey,
   undoLastAlignmentTap,
   type CleanedMidiNote,
   type RawMidiNote,
 } from "./midiGuidedTapPractice";
-import { DEFAULT_TAP_TIMING_TOLERANCE_MS } from "./tapPracticeConstants";
 
 function raw(index: number, pitch: number, startSeconds: number, durationSeconds: number): RawMidiNote {
   return {
@@ -187,9 +185,10 @@ describe("midiGuidedTapPractice", () => {
     const score = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { timeOffsetMs: 0, direction: "same" },
       { timeOffsetMs: 1000, direction: "up" },
-    ], 400);
+    ]);
 
     expect(score.scorePercent).toBe(100);
+    expect(score.insufficientData).toBe(false);
   });
 
   it("scores contour direction across different interval sizes and repeated notes", () => {
@@ -204,7 +203,7 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 1700, direction: "down" },
       { timeOffsetMs: 2400, direction: "same" },
       { timeOffsetMs: 5100, direction: "up" },
-    ], 0);
+    ]);
 
     expect(score.contourAccuracyPercent).toBe(100);
     expect(score.coveragePercent).toBe(100);
@@ -222,21 +221,21 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 800, direction: "down" },
       { timeOffsetMs: 1200, direction: "up" },
       { timeOffsetMs: 1600, direction: "up" },
-    ], 0);
+    ]);
 
     expect(score.contourAccuracyPercent).toBeLessThan(100);
     expect(score.coveragePercent).toBe(100);
     expect(score.insufficientData).toBe(false);
   });
 
-  it("ignores timing when directionally correct taps are closest to the expected MIDI notes", () => {
+  it("accepts the right direction even when tapped late", () => {
     const notes: CleanedMidiNote[] = cleanMidiNotes([raw(0, 60, 0, 1), raw(1, 62, 1, 1)], { shortNoteThresholdMs: 0 }).cleanedNotes;
     const whole = deriveWholeSongAnswerKey("song-1", "midi-1", notes, completeAlignment(2, [5, 6]));
     const segmentKey = deriveSegmentAnswerKey(whole!, { id: "seg-1", startMs: 5000, endMs: 7000 });
     const score = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { timeOffsetMs: 0, direction: "same" },
       { timeOffsetMs: 1800, direction: "up" },
-    ], DEFAULT_TAP_TIMING_TOLERANCE_MS);
+    ]);
 
     expect(score.scorePercent).toBe(100);
     expect(score.details.map((detail) => detail.status)).toEqual(["matched", "matched"]);
@@ -255,7 +254,7 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 300, direction: "down" },
       { timeOffsetMs: 1000, direction: "up" },
       { timeOffsetMs: 2000, direction: "down" },
-    ], 0);
+    ]);
 
     expect(score.scorePercent).toBe(67);
     expect(score.coveragePercent).toBe(100);
@@ -268,7 +267,7 @@ describe("midiGuidedTapPractice", () => {
     const notes: CleanedMidiNote[] = cleanMidiNotes([raw(0, 60, 0, 1), raw(1, 62, 1, 1)], { shortNoteThresholdMs: 0 }).cleanedNotes;
     const whole = deriveWholeSongAnswerKey("song-1", "midi-1", notes, completeAlignment(2, [5, 6]));
     const segmentKey = deriveSegmentAnswerKey(whole!, { id: "seg-1", startMs: 5000, endMs: 7000 });
-    const score = scoreTapAttemptAgainstMidiKey(segmentKey, [{ timeOffsetMs: 0, direction: "same" }], 400);
+    const score = scoreTapAttemptAgainstMidiKey(segmentKey, [{ timeOffsetMs: 0, direction: "same" }]);
 
     expect(score.insufficientData).toBe(true);
     expect(score.coveragePercent).toBe(0);
@@ -282,11 +281,11 @@ describe("midiGuidedTapPractice", () => {
     const missed = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { timeOffsetMs: 0, direction: "same" },
       { timeOffsetMs: 1000, direction: "down" },
-    ], 400);
+    ]);
     const matched = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { timeOffsetMs: 0, direction: "same" },
       { timeOffsetMs: 1000, direction: "up" },
-    ], 400);
+    ]);
 
     const heatMap = buildMidiContourTapHeatMap(segmentKey, [missed, matched, matched], 2);
 
@@ -309,7 +308,7 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 900, direction: "same" },
       { timeOffsetMs: 1900, direction: "up" },
       { timeOffsetMs: 2900, direction: "down" },
-    ], 0);
+    ]);
 
     expect(score.scorePercent).toBe(100);
     expect(score.details.map((detail) => detail.status)).toEqual(["matched", "matched", "matched"]);
@@ -320,9 +319,9 @@ describe("midiGuidedTapPractice", () => {
     const notes = cleanMidiNotes([raw(0, 60, 0, 1), raw(1, 62, 1, 1)], { shortNoteThresholdMs: 0 }).cleanedNotes;
     const whole = deriveWholeSongAnswerKey("song-1", "midi-1", notes, completeAlignment(2, [5, 6]));
     const segmentKey = deriveSegmentAnswerKey(whole!, { id: "seg-1", startMs: 5000, endMs: 7000 });
-    const score = scoreTapAttemptProgressAgainstMidiKey(segmentKey, [
+    const score = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { id: "late-first-tap", timeOffsetMs: 900, direction: "same" },
-    ], 0);
+    ]);
 
     expect(score.insufficientData).toBe(true);
     expect(score.scorePercent).toBe(0);
@@ -332,7 +331,7 @@ describe("midiGuidedTapPractice", () => {
     ]);
   });
 
-  it("matches a partial contour without treating half coverage as a rhythm error", () => {
+  it("scores a correct but half-complete contour at 50 percent", () => {
     const notes = cleanMidiNotes([
       raw(0, 60, 0, 1), raw(1, 62, 1, 1), raw(2, 64, 2, 1), raw(3, 60, 3, 1), raw(4, 59, 4, 1),
     ], { shortNoteThresholdMs: 0 }).cleanedNotes;
@@ -342,10 +341,11 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 2000, direction: "same" },
       { timeOffsetMs: 2500, direction: "down" },
       { timeOffsetMs: 3000, direction: "down" },
-    ], 0);
+    ]);
 
-    expect(score.contourAccuracyPercent).toBe(100);
-    expect(score.coveragePercent).toBeLessThan(100);
+    expect(score.contourAccuracyPercent).toBe(50);
+    expect(score.coveragePercent).toBe(50);
+    expect(score.details.map((detail) => detail.status)).toEqual(["matched", "missing", "missing", "matched", "matched"]);
     expect(score.insufficientData).toBe(false);
   });
 
@@ -358,9 +358,9 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 8000, direction: "same" },
       { timeOffsetMs: 8500, direction: "up" },
       { timeOffsetMs: 9000, direction: "up" },
-    ], 0);
+    ]);
 
-    expect(score.contourAccuracyPercent).toBe(100);
+    expect(score.contourAccuracyPercent).toBe(18);
     expect(score.coveragePercent).toBeLessThan(25);
     expect(score.insufficientData).toBe(true);
   });
@@ -376,11 +376,45 @@ describe("midiGuidedTapPractice", () => {
       { timeOffsetMs: 500, direction: "up" },
       { timeOffsetMs: 1500, direction: "down" },
       { timeOffsetMs: 2000, direction: "down" },
-    ], 0);
+    ]);
 
-    expect(score.contourAccuracyPercent).toBe(100);
+    expect(score.contourAccuracyPercent).toBe(75);
     expect(score.details.filter((detail) => detail.status === "matched")).toHaveLength(4);
-    expect(score.coveragePercent).toBeLessThan(100);
+    expect(score.coveragePercent).toBe(75);
+  });
+
+  it("counts a miss and an extra tap separately even when the total tap count is correct", () => {
+    const pitches = [60, 62, 64, 62, 62, 64];
+    const notes = cleanMidiNotes(pitches.map((pitch, index) => raw(index, pitch, index, 0.8)), { shortNoteThresholdMs: 0 }).cleanedNotes;
+    const whole = deriveWholeSongAnswerKey("song-1", "midi-1", notes, completeAlignment(pitches.length, pitches.map((_, index) => 5 + index)));
+    const key = deriveSegmentAnswerKey(whole!, { id: "seg-1", startMs: 5000, endMs: 11000 });
+    const taps = [
+      { timeOffsetMs: 0, direction: "same" },
+      { timeOffsetMs: 1000, direction: "down" },
+      { timeOffsetMs: 2000, direction: "up" },
+      { timeOffsetMs: 3000, direction: "up" },
+      { timeOffsetMs: 4000, direction: "down" },
+      { timeOffsetMs: 5000, direction: "same" },
+    ] as const;
+    const score = scoreTapAttemptAgainstMidiKey(key, [...taps]);
+    const retimed = scoreTapAttemptAgainstMidiKey(key, taps.map((tap, index) => ({
+      ...tap,
+      timeOffsetMs: 900 + 150 * index * index,
+    })));
+
+    expect(score).toMatchObject({ scorePercent: 67, matchedTaps: 4, extraTaps: 1, coveragePercent: 80 });
+    expect(score.details.map((detail) => detail.status)).toEqual(["matched", "matched", "matched", "matched", "matched", "missing", "extra"]);
+    expect(retimed.scorePercent).toBe(score.scorePercent);
+    expect(retimed.details.map((detail) => detail.status)).toEqual(score.details.map((detail) => detail.status));
+  });
+
+  it("reserves 100 percent for an exact contour on longer passages", () => {
+    const taps = Array.from({ length: 251 }, (_, index) => ({ timeOffsetMs: index * 100, direction: "same" as const }));
+    const key = { segmentId: "long-segment", midiSourceId: "midi-1", alignmentId: "align-1", notes: [], taps };
+    const score = scoreTapAttemptAgainstMidiKey(key, [...taps.slice(0, -1), { ...taps[250], direction: "up" }]);
+
+    expect(score).toMatchObject({ scorePercent: 99, matchedTaps: 249, extraTaps: 0 });
+    expect(score.details.at(-1)?.status).toBe("direction");
   });
 
   it("does not treat an unassigned answer note as correct heat-map evidence", () => {
@@ -394,7 +428,7 @@ describe("midiGuidedTapPractice", () => {
     const incomplete = scoreTapAttemptAgainstMidiKey(segmentKey, [
       { timeOffsetMs: 0, direction: "same" },
       { timeOffsetMs: 1000, direction: "up" },
-    ], 0);
+    ]);
     const heatMap = buildMidiContourTapHeatMap(segmentKey, [incomplete], 5);
 
     expect(heatMap["midi-contour-seg-1-0"].sessionCount).toBe(0);

@@ -1482,6 +1482,8 @@ describe("PracticeView", () => {
 
     fireEvent.pointerDown(tapBar, { pointerId: 2, clientY: 20 });
     fireEvent.pointerUp(tapBar, { pointerId: 2, clientY: 20 });
+    fireEvent.pointerDown(tapBar, { pointerId: 3, clientY: 20 });
+    fireEvent.pointerUp(tapBar, { pointerId: 3, clientY: 20 });
 
     expect(screen.queryByTestId("practice-auto-score")).not.toBeInTheDocument();
     expect(screen.queryByTestId("practice-tap-feedback")).not.toBeInTheDocument();
@@ -1494,14 +1496,19 @@ describe("PracticeView", () => {
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
 
     await waitFor(() => expect(screen.getByTestId("practice-auto-score")).toBeInTheDocument());
+    expect(screen.getByTestId("practice-auto-score")).toHaveTextContent("Contour accuracy: 50%");
+    expect(screen.getByTestId("practice-auto-score")).toHaveTextContent("1 extra tap");
     expect(screen.getByTestId("practice-tap-feedback")).toBeInTheDocument();
     expect(screen.getByTestId("practice-tap-contour-comparison")).toBeInTheDocument();
-    expect(screen.getAllByTestId("practice-review-attempt-dot")).toHaveLength(2);
+    const reviewDots = screen.getAllByTestId("practice-review-attempt-dot");
+    expect(reviewDots).toHaveLength(3);
+    expect(reviewDots[2]).toHaveAttribute("fill", "rgb(220 38 38)");
+    expect(reviewDots[2].getAttribute("cx")).not.toBe(reviewDots[1].getAttribute("cx"));
     expect(screen.queryAllByTestId("practice-attempt-dot")).toHaveLength(0);
     expect(screen.getByTestId("practice-hear-part")).toBeInTheDocument();
     expect(screen.getByTestId("practice-try-again")).toBeInTheDocument();
 
-    await runTapPracticeCountIn(() => fireEvent.click(screen.getByTestId("practice-hear-part")));
+    await runTapPracticeCountIn(() => fireEvent.keyDown(window, { key: " ", shiftKey: true }));
     expect(screen.getByTestId("mock-audio-player")).toHaveAttribute("data-audio-url", song.audioUrl);
     expect(mockPlay).toHaveBeenLastCalledWith(0, song.segments[0].endMs);
     playbackState.isPlaying = true;
@@ -1513,11 +1520,21 @@ describe("PracticeView", () => {
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
     await waitFor(() => expect(screen.getByTestId("practice-auto-score")).toBeInTheDocument());
 
-    await runTapPracticeCountIn(() => fireEvent.click(screen.getByTestId("practice-try-again")));
+    await runTapPracticeCountIn(() => fireEvent.keyDown(window, { key: " " }));
     expect(screen.getByTestId("mock-audio-player")).toHaveAttribute("data-audio-url", song.alternateAudioUrl);
     expect(screen.queryByTestId("practice-auto-score")).not.toBeInTheDocument();
     expect(screen.queryAllByTestId("practice-attempt-dot")).toHaveLength(0);
     expect(screen.getByTestId("practice-attempt-status")).toBeInTheDocument();
+
+    playbackState.currentMs = 100;
+    playbackState.isPlaying = true;
+    view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+    fireEvent.keyDown(window, { key: "z" });
+    playbackState.isPlaying = false;
+    playbackState.endedCount = 3;
+    view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+    expect(screen.getByTestId("practice-auto-score")).toHaveTextContent("1 missed");
+    expect(screen.getByTestId("practice-review-missed-movement")).toBeInTheDocument();
   });
 
   it("starts tap capture on the first segment when Tap mode is entered before it begins", async () => {
@@ -1575,7 +1592,7 @@ describe("PracticeView", () => {
     expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-0");
   });
 
-  it("shows a score after advancing to and completing the next tap-practice segment", async () => {
+  it("scores both keyboard attempts when the first segment overlaps the second", async () => {
     const playbackState = {
       isPlaying: false,
       isReady: true,
@@ -1590,7 +1607,6 @@ describe("PracticeView", () => {
       setPlaybackEndMs: mockSetPlaybackEndMs,
     };
     mockUseAudioPlayer.mockReturnValue(playbackState);
-    mockPracticeFetchWithMidiAnswerKey();
     mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/midi") && (!init || init.method === undefined)) {
@@ -1609,41 +1625,54 @@ describe("PracticeView", () => {
       }
       if (url.endsWith("/ratings") && (!init || init.method === undefined)) return makeFetchResponse({ ratings: [] });
       if (url.endsWith("/tap-sessions") && init?.method === "POST") return makeFetchResponse({ session: { id: "tap-session-1" } });
+      if (url.endsWith("/tap-sessions")) return { ok: false, status: 503 } as Response;
       return makeFetchResponse({});
     });
 
     const song = makeSong(2);
+    song.segments[1] = { ...song.segments[1], startMs: song.segments[0].endMs - 500 };
     const view = await renderAndWaitForRatings(song);
     fireEvent.click(screen.getByTestId("practice-tap-mode-toggle"));
 
-    const tapSegment = async (pointerOffset: number) => {
-      const tapBar = screen.getByTestId("practice-tap-bar");
-      vi.spyOn(tapBar, "getBoundingClientRect").mockReturnValue({
-        x: 0, y: 0, width: 64, height: 200, top: 0, left: 0, right: 64, bottom: 200, toJSON: () => ({}),
-      });
-      fireEvent.pointerDown(tapBar, { pointerId: pointerOffset + 1, clientY: 180 });
-      fireEvent.pointerUp(tapBar, { pointerId: pointerOffset + 1, clientY: 180 });
-      fireEvent.pointerDown(tapBar, { pointerId: pointerOffset + 2, clientY: 20 });
-      fireEvent.pointerUp(tapBar, { pointerId: pointerOffset + 2, clientY: 20 });
-    };
+    const pressSpace = () => fireEvent.keyDown(window, { key: " " });
+    const shortcuts = screen.getByTestId("practice-keyboard-shortcuts").textContent;
 
-    await beginTapPracticeAttempt();
+    await runTapPracticeCountIn(pressSpace);
     playbackState.isPlaying = true;
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
-    await tapSegment(0);
+    fireEvent.keyDown(window, { key: "z" });
+    pressSpace();
+    expect(mockPause).toHaveBeenCalled();
+    playbackState.isPlaying = false;
+    view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+    expect(screen.queryByTestId("practice-auto-score")).not.toBeInTheDocument();
+    pressSpace();
+    expect(mockPlay).toHaveBeenLastCalledWith(100, song.segments[0].endMs);
+    expect(screen.getAllByTestId("practice-attempt-dot")).toHaveLength(1);
+
+    playbackState.isPlaying = true;
+    playbackState.currentMs = song.segments[1].startMs + 100;
+    view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+    expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-0");
+    fireEvent.keyDown(window, { key: "p" });
     playbackState.isPlaying = false;
     playbackState.currentMs = song.segments[0].endMs;
     playbackState.endedCount = 1;
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
     await waitFor(() => expect(screen.getByTestId("practice-auto-score")).toBeInTheDocument());
+    expect(screen.getAllByTestId("practice-review-attempt-dot")).toHaveLength(2);
+    expect(screen.getByTestId("practice-keyboard-shortcuts").textContent).toBe(shortcuts);
 
-    await runTapPracticeCountIn(() => fireEvent.click(screen.getByTestId("practice-next-tap-segment")));
-    await waitFor(() => expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-1"));
+    fireEvent.keyDown(window, { key: "0" });
+    expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-1");
+    await runTapPracticeCountIn(pressSpace);
     expect(screen.getByTestId("practice-attempt-status")).toBeInTheDocument();
 
     playbackState.isPlaying = true;
+    playbackState.currentMs = song.segments[1].startMs + 100;
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
-    await tapSegment(10);
+    fireEvent.keyDown(window, { key: "z" });
+    fireEvent.keyDown(window, { key: "p" });
     playbackState.isPlaying = false;
     playbackState.currentMs = song.segments[1].endMs;
     playbackState.endedCount = 2;
@@ -1651,6 +1680,41 @@ describe("PracticeView", () => {
 
     await waitFor(() => expect(screen.getByTestId("practice-auto-score")).toBeInTheDocument());
     expect(screen.getAllByTestId("practice-review-attempt-dot")).toHaveLength(2);
+  });
+
+  it("shows review controls when playback ends without a MIDI contour for the segment", async () => {
+    const song = makeSong(2);
+    const playbackState = {
+      isPlaying: false,
+      isReady: true,
+      currentMs: 100,
+      durationMs: 12000,
+      endedCount: 0,
+      playbackError: null,
+      debugInfo: {},
+      play: mockPlay,
+      pause: mockPause,
+      seek: mockSeek,
+      setPlaybackEndMs: mockSetPlaybackEndMs,
+    };
+    mockUseAudioPlayer.mockReturnValue(playbackState);
+    const view = await renderAndWaitForRatings(song);
+    fireEvent.click(screen.getByTestId("practice-tap-mode-toggle"));
+    await runTapPracticeCountIn(() => fireEvent.keyDown(window, { key: " " }));
+    fireEvent.keyDown(window, { key: "z" });
+
+    // A range-end report can arrive without a separate render with isPlaying=true.
+    playbackState.endedCount = 1;
+    view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+
+    expect(screen.getByTestId("practice-auto-score")).toHaveTextContent("Score unavailable");
+    expect(screen.getByTestId("practice-next-tap-segment")).toBeEnabled();
+    expect(screen.getByTestId("practice-try-again")).toBeEnabled();
+    expect(screen.queryByTestId("practice-tap-feedback")).not.toBeInTheDocument();
+
+    await runTapPracticeCountIn(() => fireEvent.click(screen.getByTestId("practice-next-tap-segment")));
+    expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-1");
+    expect(mockPlay).toHaveBeenLastCalledWith(song.segments[1].startMs, song.segments[1].endMs);
   });
 
   it("keeps contour mode enabled across song changes until toggled off", async () => {
@@ -1715,7 +1779,12 @@ describe("PracticeView", () => {
     });
 
     fireEvent.keyDown(window, { key: "z" });
+    const seekCount = mockSeek.mock.calls.length;
     fireEvent.keyDown(window, { key: "x", repeat: true });
+    fireEvent.keyDown(window, { key: "j", repeat: true });
+    fireEvent.keyDown(window, { key: "k", repeat: true });
+    expect(mockSeek).toHaveBeenCalledTimes(seekCount);
+    expect(screen.queryByTestId("practice-count-in")).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "P" });
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.keyDown(window, { key: "9" });
@@ -2285,7 +2354,7 @@ describe("PracticeView", () => {
     });
   });
 
-  it("clears partial tap dots when playback advances to a new segment", async () => {
+  it("clears partial tap dots when the keyboard selects another segment during playback", async () => {
     const playbackState = {
       isPlaying: false,
       isReady: true,
@@ -2336,8 +2405,11 @@ describe("PracticeView", () => {
     expect(screen.getAllByTestId("practice-attempt-dot")).toHaveLength(1);
 
     playbackState.isPlaying = true;
-    playbackState.currentMs = 4100;
     view.rerender(<PracticeView song={song} initialSession={makeSession(song)} />);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(mockSeek).toHaveBeenLastCalledWith(song.segments[0].endMs);
+    expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-0");
+    fireEvent.keyDown(window, { key: "PageDown" });
 
     await waitFor(() => {
       expect(screen.getByTestId("mock-segment-card")).toHaveAttribute("data-segment-id", "seg-1");

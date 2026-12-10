@@ -23,7 +23,6 @@ import {
   deriveWholeSongAnswerKey,
   scoreTapAttemptAgainstMidiKey,
 } from '../../../../../lib/midiGuidedTapPractice';
-import { DEFAULT_TAP_TIMING_TOLERANCE_MS } from '../../../../../lib/tapPracticeConstants';
 import { resolveEffectiveRequestUserId } from '../../../../_user';
 
 function isFiniteNumber(value: unknown): value is number {
@@ -64,11 +63,7 @@ async function scoreTapPracticeSession(songId: string, userId: string, sessionId
     return { autoScorePercent: null, scoreDetails: null };
   }
 
-  const score = scoreTapAttemptAgainstMidiKey(
-    midiSegmentKey,
-    directionTapsFromSession(session),
-    DEFAULT_TAP_TIMING_TOLERANCE_MS
-  );
+  const score = scoreTapAttemptAgainstMidiKey(midiSegmentKey, directionTapsFromSession(session));
   return { autoScorePercent: score.scorePercent, scoreDetails: score };
 }
 

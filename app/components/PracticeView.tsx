@@ -25,13 +25,13 @@ import {
   type DirectionTap,
   type TapAudioVersion,
   type TapDirection,
+  type TapMissKind,
   type TapPracticeMode,
   type TapScoreResult,
 } from "../lib/enhancedTapPractice";
 import {
   buildMidiContourTapHeatMap,
   scoreTapAttemptAgainstMidiKey,
-  scoreTapAttemptProgressAgainstMidiKey,
   type MidiSegmentAnswerKey,
 } from "../lib/midiGuidedTapPractice";
 import { DEFAULT_TAP_TIMING_TOLERANCE_MS } from "../lib/tapPracticeConstants";
@@ -659,32 +659,17 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     [currentMidiSegmentAnswerKey]
   );
   const currentCardContourNotes = currentMidiPitchContourNotes;
-  const currentDerivedAnswerKey = useMemo(
-    () => {
-      if (!currentSegment) {
-        return null;
-      }
-      if (currentMidiSegmentAnswerKey && currentMidiSegmentAnswerKey.taps.length > 0) {
-        return {
-          segmentId: currentSegment.id,
-          audioVersion: activeAudioVersion,
-          sourceTakeIds: [currentMidiSegmentAnswerKey.alignmentId],
-          taps: currentMidiSegmentAnswerKey.taps,
-        };
-      }
-      return null;
-    },
-    [activeAudioVersion, currentMidiSegmentAnswerKey, currentSegment]
-  );
   const enhancedTapScore = useMemo(
     () => {
       if (currentMidiSegmentAnswerKey && currentMidiSegmentAnswerKey.taps.length > 0) {
-        return scoreTapAttemptProgressAgainstMidiKey(currentMidiSegmentAnswerKey, toDirectionTaps(currentAttemptNotes), TAP_MATCH_OPTIONS.timeToleranceMs);
+        return scoreTapAttemptAgainstMidiKey(currentMidiSegmentAnswerKey, toDirectionTaps(currentAttemptNotes));
       }
       return null;
     },
     [currentAttemptNotes, currentMidiSegmentAnswerKey]
   );
+  const missedTapMovements = enhancedTapScore?.details.filter((detail) => detail.index > 0 && detail.status === "missing").length ?? 0;
+  const wrongTapDirections = enhancedTapScore?.details.filter((detail) => detail.status === "direction").length ?? 0;
   const currentSegmentMatch = useMemo(() => {
     if (!currentSegment) {
       return null;
@@ -724,8 +709,11 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     const referenceLevels = getContourLevels(referenceTaps);
     const attemptLevels = getContourLevels(attemptTaps);
     const assignedIndexByTapId = new Map<string, number>();
+    const referenceStatuses = new Map<number, TapMissKind>();
     for (const detail of enhancedTapScore.details) {
-      if (detail.expected && detail.actual?.id) {
+      if (!detail.expected) continue;
+      referenceStatuses.set(detail.index, detail.status);
+      if (detail.actual?.id) {
         assignedIndexByTapId.set(detail.actual.id, detail.index);
       }
     }
@@ -748,10 +736,10 @@ const PracticeView: React.FC<PracticeViewProps> = ({
         return previous + ((next - previous) * (index - previousIndex)) / (nextIndex - previousIndex);
       }
       if (previousIndex >= 0) {
-        return Math.min(referenceTaps.length - 1, (attemptReferenceIndexes[previousIndex] as number) + index - previousIndex);
+        return (attemptReferenceIndexes[previousIndex] as number) + index - previousIndex;
       }
       if (nextIndex < attemptTaps.length) {
-        return Math.max(0, (attemptReferenceIndexes[nextIndex] as number) - (nextIndex - index));
+        return (attemptReferenceIndexes[nextIndex] as number) - (nextIndex - index);
       }
       return attemptTaps.length <= 1
         ? 0
@@ -765,12 +753,18 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       const normalized = maxLevel === minLevel ? 0.5 : (level - minLevel) / (maxLevel - minLevel);
       return rowTop + 22 - normalized * 18;
     };
-    const xForIndex = (index: number) => referenceTaps.length <= 1
+    const firstColumn = Math.min(0, ...mappedAttemptIndexes);
+    const lastColumn = Math.max(referenceTaps.length - 1, ...mappedAttemptIndexes);
+    const xForIndex = (index: number) => firstColumn === lastColumn
       ? 50
-      : 6 + (Math.max(0, Math.min(referenceTaps.length - 1, index)) / (referenceTaps.length - 1)) * 88;
+      : 6 + ((index - firstColumn) / (lastColumn - firstColumn)) * 88;
 
     return {
-      reference: referenceLevels.map((level, index) => ({ x: xForIndex(index), y: levelY(level, 2) })),
+      reference: referenceLevels.map((level, index) => ({
+        x: xForIndex(index),
+        y: levelY(level, 2),
+        status: referenceStatuses.get(index),
+      })),
       attempt: attemptLevels.map((level, index) => ({
         x: xForIndex(mappedAttemptIndexes[index]),
         y: levelY(level, 49),
@@ -1319,11 +1313,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   }, [activeAudioUrl, currentSegment, isPlaying, seek]);
 
   useEffect(() => {
-    if (!hasSegments || !isPlaying) {
-      return;
-    }
-
-    if (playScope === "segment") {
+    // Tap attempts own their segment until completion, even when the next segment overlaps it.
+    if (!hasSegments || !isPlaying || playScope === "segment" || isTapPracticeMode) {
       return;
     }
 
@@ -1389,7 +1380,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       segmentIndexRef.current = song.segments.length - 1;
       dispatch({ type: "SET_SEGMENT_INDEX", index: song.segments.length - 1 });
     }
-  }, [currentMs, getSegmentIndexAtMs, hasSegments, isLooping, isPlaying, playScope, session.currentSegmentIndex, song.segments]);
+  }, [currentMs, getSegmentIndexAtMs, hasSegments, isLooping, isPlaying, isTapPracticeMode, playScope, session.currentSegmentIndex, song.segments]);
 
   useEffect(() => {
     if (localProgressEnabled) {
@@ -1768,7 +1759,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     const segmentDurationMs = Math.max(1, currentSegment.endMs - currentSegment.startMs);
     const startOffsetMs = Math.min(
       segmentDurationMs,
-      Math.max(0, Math.round(currentMs - currentSegment.startMs))
+      Math.max(0, Math.round((getCurrentMs?.() ?? currentMs) - currentSegment.startMs))
     );
     activeTapCaptureRef.current = {
       id: crypto.randomUUID(),
@@ -1778,20 +1769,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       keyboardKeyIndex: keyIndex,
     };
     finalizeTapCapture(lane);
-  }, [currentMs, currentSegment, finalizeTapCapture, tapPracticePhase]);
-
-  const scoreTapAttemptForSegment = React.useCallback((segmentId: string) => {
-    const segmentKey = midiSegmentAnswerKeys[segmentId];
-    const attemptNotes = tapAttemptsRef.current[segmentId] ?? [];
-    if (!segmentKey || segmentKey.taps.length === 0 || attemptNotes.length === 0) {
-      return null;
-    }
-    return scoreTapAttemptAgainstMidiKey(
-      segmentKey,
-      toDirectionTaps(attemptNotes),
-      TAP_MATCH_OPTIONS.timeToleranceMs
-    );
-  }, [midiSegmentAnswerKeys]);
+  }, [currentMs, currentSegment, finalizeTapCapture, getCurrentMs, tapPracticePhase]);
 
   const recordCurrentMidiContourAttempt = React.useCallback(() => {
     if (!currentSegment || !currentMidiSegmentAnswerKey || currentMidiSegmentAnswerKey.taps.length === 0) {
@@ -1799,10 +1777,9 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }
 
     const attemptNotes = tapAttemptsRef.current[currentSegment.id] ?? [];
-    const score = scoreTapAttemptForSegment(currentSegment.id) ?? scoreTapAttemptAgainstMidiKey(
+    const score = scoreTapAttemptAgainstMidiKey(
       currentMidiSegmentAnswerKey,
-      toDirectionTaps(attemptNotes),
-      TAP_MATCH_OPTIONS.timeToleranceMs
+      toDirectionTaps(attemptNotes)
     );
     setLocalMidiScoreAttemptsBySegment((previous) => ({
       ...previous,
@@ -1819,7 +1796,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
         ].slice(0, TAP_CONTOUR_HEAT_MAP_ATTEMPT_LIMIT);
       })(),
     }));
-  }, [currentMidiSegmentAnswerKey, currentSegment, scoreTapAttemptForSegment]);
+  }, [currentMidiSegmentAnswerKey, currentSegment]);
 
   const clearTapPracticeAttempts = React.useCallback((segmentId?: string) => {
     activeTapCaptureRef.current = null;
@@ -1873,9 +1850,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       resetTapPracticeRun();
     }
 
-    if (isTapPracticeMode) {
-      setTapPracticePhase("ready");
-    }
+    setTapPracticePhase("ready");
     const deadline = Date.now() + TAP_PRACTICE_COUNT_IN_MS;
     setTapPracticeCountIn(2);
     tapCountInIntervalRef.current = window.setInterval(() => {
@@ -1885,13 +1860,12 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     }, 100);
     tapCountInTimeoutRef.current = window.setTimeout(() => {
       cancelTapPracticeCountIn();
-      if (isTapPracticeMode) {
-        const targetPhase = options?.targetPhase ?? "attempting";
-        setTapPracticePhase(targetPhase);
-        tapPracticeStartEndedCountRef.current = latestEndedCountRef.current;
-        if (targetPhase === "attempting") {
-          tapPracticeAttemptIdRef.current += 1;
-        }
+      pausedByUserRef.current = false;
+      const targetPhase = options?.targetPhase ?? "attempting";
+      setTapPracticePhase(targetPhase);
+      tapPracticeStartEndedCountRef.current = latestEndedCountRef.current;
+      if (targetPhase === "attempting") {
+        tapPracticeAttemptIdRef.current += 1;
       }
       requestPlay(startMs, endMs);
     }, TAP_PRACTICE_COUNT_IN_MS);
@@ -1905,8 +1879,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   }, [currentSegment?.id, isTapPracticeMode, startTapPracticePlayback]);
 
   const handleHearMyPart = React.useCallback(() => {
-    if (!currentSegment) return;
-    if (hasStraightAudio) handleAudioVersionChange("straight", false);
+    if (!currentSegment || !hasStraightAudio) return;
+    handleAudioVersionChange("straight", false);
     startTapPracticePlayback(
       currentSegment.startMs,
       currentSegment.endMs,
@@ -1927,9 +1901,10 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   const handleNextTapSegment = React.useCallback(() => {
     const nextSegment = song.segments[session.currentSegmentIndex + 1];
     if (!nextSegment) return;
+    if (hasBlendAudio) handleAudioVersionChange("blend", false);
     jumpToSegment(session.currentSegmentIndex + 1);
     startTapPracticePlayback(nextSegment.startMs, nextSegment.endMs, { resetTapRun: true, targetPhase: "attempting" });
-  }, [jumpToSegment, session.currentSegmentIndex, song.segments, startTapPracticePlayback]);
+  }, [handleAudioVersionChange, hasBlendAudio, jumpToSegment, session.currentSegmentIndex, song.segments, startTapPracticePlayback]);
 
   const handleTapSegmentNavigation = React.useCallback((targetIndex: number) => {
     const targetSegment = song.segments[targetIndex];
@@ -1976,20 +1951,26 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
     const wasPausedByUser = pausedByUserRef.current;
     pausedByUserRef.current = false;
-    if ((playScope === "segment" || isTapPracticeMode) && currentSegment) {
-      const startMs = isTapPracticeMode ? currentSegment.startMs : getSegmentStartWithPreroll(currentSegment.startMs);
+    if (isTapPracticeMode && currentSegment) {
       const resumeMs = getCurrentMs?.() ?? currentMs;
-      const canResume = wasPausedByUser && !isTapPracticeMode &&
-        resumeMs >= startMs && resumeMs < currentSegment.endMs;
-      const targetPhase = isTapPracticeMode && tapPracticePhase === "reviewing" && activeAudioVersion === "straight"
-        ? "listening"
-        : "attempting";
-      startTapPracticePlayback(canResume ? resumeMs : startMs, currentSegment.endMs, {
-        resetTapRun: isTapPracticeMode && (
-          targetPhase === "attempting" && (tapPracticePhase !== "attempting" || currentMs >= currentSegment.endMs - 50)
-        ),
-        targetPhase,
-      });
+      const canResume = wasPausedByUser && (tapPracticePhase === "attempting" || tapPracticePhase === "listening") &&
+        resumeMs >= currentSegment.startMs && resumeMs < currentSegment.endMs;
+      if (canResume) {
+        requestPlay(resumeMs, currentSegment.endMs);
+      } else if (tapPracticePhase === "reviewing") {
+        handleTryAgain();
+      } else if (tapPracticePhase === "listening") {
+        handleHearMyPart();
+      } else {
+        startTapPracticePlayback(currentSegment.startMs, currentSegment.endMs, { resetTapRun: true });
+      }
+      return;
+    }
+    if (playScope === "segment" && currentSegment) {
+      const startMs = getSegmentStartWithPreroll(currentSegment.startMs);
+      const resumeMs = getCurrentMs?.() ?? currentMs;
+      const canResume = wasPausedByUser && resumeMs >= startMs && resumeMs < currentSegment.endMs;
+      requestPlay(canResume ? resumeMs : startMs, currentSegment.endMs);
       return;
     }
 
@@ -2001,9 +1982,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     const fullPieceResumeMs = repeatRange && currentMs >= repeatRange.endMs
       ? repeatRange.startMs
       : durationMs > 0 && currentMs >= durationMs ? 0 : currentMs;
-    startTapPracticePlayback(fullPieceResumeMs, effectiveDurationMs, {
-      resetTapRun: isTapPracticeMode && fullPieceResumeMs === 0,
-    });
+    requestPlay(fullPieceResumeMs, effectiveDurationMs);
   }, [
     cancelTapPracticeCountIn,
     currentMs,
@@ -2011,16 +1990,18 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     durationMs,
     getCurrentMs,
     getSegmentStartWithPreroll,
+    handleHearMyPart,
+    handleTryAgain,
     isLooping,
     isPlaying,
     isTapPracticeMode,
     pauseFromControl,
     playScope,
     repeatRange,
+    requestPlay,
     startTapPracticePlayback,
     tapPracticePhase,
     tapPracticeCountIn,
-    activeAudioVersion,
   ]);
 
   const togglePlayRef = React.useRef(handleTogglePlay);
@@ -2090,7 +2071,8 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   ]);
 
   const handleSkipBy = React.useCallback((deltaMs: number) => {
-    const nextMs = Math.max(0, Math.min(totalDurationMs, currentMs + deltaMs));
+    const segment = isTapPracticeMode ? currentSegment : null;
+    const nextMs = Math.max(segment?.startMs ?? 0, Math.min(segment?.endMs ?? totalDurationMs, currentMs + deltaMs));
     setTransportDebug((previous) => ({
       ...previous,
       skipBackClicks: deltaMs < 0 ? previous.skipBackClicks + 1 : previous.skipBackClicks,
@@ -2098,8 +2080,9 @@ const PracticeView: React.FC<PracticeViewProps> = ({
       lastAction: deltaMs < 0 ? "skip-back-5" : "skip-forward-5",
       lastActionAt: new Date().toISOString(),
     }));
-    handleSeekSong(nextMs);
-  }, [currentMs, handleSeekSong, totalDurationMs]);
+    if (segment) seek(nextMs);
+    else handleSeekSong(nextMs);
+  }, [currentMs, currentSegment, handleSeekSong, isTapPracticeMode, seek, totalDurationMs]);
 
   React.useEffect(() => {
     const targetIndex = hasSegments
@@ -2250,30 +2233,34 @@ const PracticeView: React.FC<PracticeViewProps> = ({
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey || event.ctrlKey || event.metaKey) {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) {
         return;
       }
       if (isTextInputLike(event.target)) {
         return;
       }
 
-      if (isTapPracticeMode && !event.repeat) {
-        if (event.key === "9") {
+      if (isTapPracticeMode) {
+        if (event.key === " ") {
           event.preventDefault();
-          handleTapSegmentNavigation(session.currentSegmentIndex - 1);
+          if (event.repeat) return;
+          if (!event.shiftKey) handleTogglePlay();
+          else if (tapPracticePhase === "reviewing") handleHearMyPart();
           return;
         }
 
-        if (event.key === "0") {
+        const previousSegment = event.key === "9" || event.key === "PageUp";
+        const nextSegment = event.key === "0" || event.key === "PageDown";
+        if (previousSegment || nextSegment) {
           event.preventDefault();
-          handleTapSegmentNavigation(session.currentSegmentIndex + 1);
+          if (!event.repeat) handleTapSegmentNavigation(session.currentSegmentIndex + (previousSegment ? -1 : 1));
           return;
         }
 
         const tapInput = getTapKeyboardInput(event.key);
         if (tapInput) {
           event.preventDefault();
-          recordKeyboardTap(tapInput.keyIndex, tapInput.lane);
+          if (!event.repeat) recordKeyboardTap(tapInput.keyIndex, tapInput.lane);
           return;
         }
       }
@@ -2322,15 +2309,13 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
       if (event.key === "PageUp") {
         event.preventDefault();
-        if (isTapPracticeMode) handleTapSegmentNavigation(session.currentSegmentIndex - 1);
-        else handlePrevSegment();
+        handlePrevSegment();
         return;
       }
 
       if (event.key === "PageDown") {
         event.preventDefault();
-        if (isTapPracticeMode) handleTapSegmentNavigation(session.currentSegmentIndex + 1);
-        else handleNextSegment();
+        handleNextSegment();
         return;
       }
 
@@ -2356,15 +2341,13 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
       if (event.key === "u") {
         event.preventDefault();
-        if (isTapPracticeMode) handleTapSegmentNavigation(session.currentSegmentIndex - 1);
-        else handlePrevSegment();
+        handlePrevSegment();
         return;
       }
 
       if (event.key === "o") {
         event.preventDefault();
-        if (isTapPracticeMode) handleTapSegmentNavigation(session.currentSegmentIndex + 1);
-        else handleNextSegment();
+        handleNextSegment();
         return;
       }
 
@@ -2382,7 +2365,7 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-}, [handleNextSegment, handlePrevSegment, handleRateCurrentSegment, handleSkipBy, handleTapSegmentNavigation, handleToggleLoop, handleTogglePlay, hasContourReferenceData, isTapPracticeMode, onBreadcrumbRootClick, onNextSong, onSegmentPlaybackComplete, playScope, ratingKeysEnabled, recordKeyboardTap, requestPracticeControlChange, session.currentSegmentIndex]);
+  }, [handleHearMyPart, handleNextSegment, handlePrevSegment, handleRateCurrentSegment, handleSkipBy, handleTapSegmentNavigation, handleToggleLoop, handleTogglePlay, hasContourReferenceData, isTapPracticeMode, onBreadcrumbRootClick, onNextSong, onSegmentPlaybackComplete, playScope, ratingKeysEnabled, recordKeyboardTap, requestPracticeControlChange, session.currentSegmentIndex, tapPracticePhase]);
 
   // Keep playback running in place when loop mode is toggled: only change end boundary.
   useEffect(() => {
@@ -2439,9 +2422,9 @@ const PracticeView: React.FC<PracticeViewProps> = ({
   React.useEffect(() => {
     if (!isTapPracticeMode || !currentSegment || isPlaying) return;
     if (tapPracticePhase !== "attempting" && tapPracticePhase !== "listening") return;
-    if (!tapPracticePlaybackStartedRef.current) return;
     const playerReportedEnd = endedCount > tapPracticeStartEndedCountRef.current;
-    const playbackReachedSegmentEnd = currentMs >= currentSegment.endMs - 50;
+    const playbackReachedSegmentEnd = tapPracticePlaybackStartedRef.current && !pausedByUserRef.current &&
+      currentMs >= currentSegment.endMs - 50;
     if (!playerReportedEnd && !playbackReachedSegmentEnd) return;
     if (tapPracticePhase === "attempting") {
       if (completedTapPracticeAttemptIdRef.current === tapPracticeAttemptIdRef.current) return;
@@ -2656,42 +2639,46 @@ const PracticeView: React.FC<PracticeViewProps> = ({
 
     let cancelled = false;
 
-    const loadEnhancedTapData = async () => {
+    const loadTapSessions = async () => {
+      if (!accountProgressEnabled) {
+        setTapSessionSummaries([]);
+        return;
+      }
       try {
-        const [response, midiResponse] = await Promise.all([
-          accountProgressEnabled ? request(`/api/songs/${song.id}/tap-sessions`, { cache: "no-store" }) : Promise.resolve(null),
-          sharedPlaylistToken
-            ? fetch(`/api/share/playlists/${encodeURIComponent(sharedPlaylistToken)}/songs/${encodeURIComponent(song.id)}/midi`, { cache: "no-store" })
-            : sharedPlaylistId
-              ? fetch(`/api/shared/playlists/${encodeURIComponent(sharedPlaylistId)}/songs/${encodeURIComponent(song.id)}/midi`, { cache: "no-store" })
-            : readOnlyDataRequest(`/api/songs/${song.id}/midi`, { cache: "no-store" }),
-        ]);
-        if (response && !response.ok) {
+        const response = await request(`/api/songs/${song.id}/tap-sessions`, { cache: "no-store" });
+        if (!response.ok) {
           throw new Error(`Failed to load tap sessions (${response.status})`);
         }
-        const payload = response ? await response.json() as { sessions?: TapSessionSummaryPayload[] } : { sessions: [] };
-        const midiPayload = midiResponse.ok
-          ? await midiResponse.json() as { segmentAnswerKeys?: Record<string, MidiSegmentAnswerKey> }
-          : { segmentAnswerKeys: {} };
+        const payload = await response.json() as { sessions?: TapSessionSummaryPayload[] };
         const sessions = payload.sessions ?? [];
-
-        if (cancelled) {
-          return;
-        }
+        if (cancelled) return;
         if (sessions.length > 0) {
           markGuestSongProgress(song.id, userId);
         }
         setTapSessionSummaries(sessions);
-        setMidiSegmentAnswerKeys(midiPayload.segmentAnswerKeys ?? {});
       } catch {
-        if (!cancelled) {
-          setTapSessionSummaries([]);
-          setMidiSegmentAnswerKeys({});
-        }
+        if (!cancelled) setTapSessionSummaries([]);
       }
     };
 
-    void loadEnhancedTapData();
+    const loadMidiAnswerKeys = async () => {
+      try {
+        const response = await (sharedPlaylistToken
+          ? fetch(`/api/share/playlists/${encodeURIComponent(sharedPlaylistToken)}/songs/${encodeURIComponent(song.id)}/midi`, { cache: "no-store" })
+          : sharedPlaylistId
+            ? fetch(`/api/shared/playlists/${encodeURIComponent(sharedPlaylistId)}/songs/${encodeURIComponent(song.id)}/midi`, { cache: "no-store" })
+            : readOnlyDataRequest(`/api/songs/${song.id}/midi`, { cache: "no-store" }));
+        const payload = response.ok
+          ? await response.json() as { segmentAnswerKeys?: Record<string, MidiSegmentAnswerKey> }
+          : {};
+        if (!cancelled) setMidiSegmentAnswerKeys(payload.segmentAnswerKeys ?? {});
+      } catch {
+        if (!cancelled) setMidiSegmentAnswerKeys({});
+      }
+    };
+
+    void loadTapSessions();
+    void loadMidiAnswerKeys();
 
     return () => {
       cancelled = true;
@@ -2985,17 +2972,15 @@ const PracticeView: React.FC<PracticeViewProps> = ({
             <div
               data-testid="practice-keyboard-shortcuts"
               aria-label="Keyboard shortcuts"
-              className="ml-auto hidden max-w-[44rem] flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[11px] leading-4 text-slate-500 2xl:flex"
+              className={`ml-auto hidden max-w-[44rem] flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[11px] leading-4 text-slate-500 ${isTapPracticeMode ? "md:flex" : "2xl:flex"}`}
             >
               {isTapPracticeMode ? (
                 <>
-                  <span><kbd className="font-semibold text-slate-700">Z–/</kbd> tap notes</span>
-                  <span><kbd className="font-semibold text-slate-700">A–&apos;</kbd> tap notes</span>
-                  <span><kbd className="font-semibold text-slate-700">Q–\</kbd> tap notes</span>
-                  <span><kbd className="font-semibold text-slate-700">9 / 0</kbd> previous / next section</span>
-                  <span><kbd className="font-semibold text-slate-700">Space</kbd> play / pause</span>
+                  <span><kbd className="font-semibold text-slate-700">Z–/ · A–&apos; · Q–\</kbd> tap notes</span>
+                  <span><kbd className="font-semibold text-slate-700">9 / 0 · PageUp / PageDown</kbd> select previous / next segment</span>
+                  <span><kbd className="font-semibold text-slate-700">Space</kbd> play / pause / try again</span>
+                  {hasStraightAudio ? <span><kbd className="font-semibold text-slate-700">Shift+Space</kbd> hear my part after an attempt</span> : null}
                   <span><kbd className="font-semibold text-slate-700">← / →</kbd> seek 5 sec</span>
-                  <span><kbd className="font-semibold text-slate-700">PageUp / PageDown</kbd> previous / next section</span>
                   {ratingKeysEnabled ? <span><kbd className="font-semibold text-slate-700">1–5</kbd> rate section</span> : null}
                 </>
               ) : (
@@ -3036,36 +3021,40 @@ const PracticeView: React.FC<PracticeViewProps> = ({
             </button>
           </div>
         ) : null}
-        {isTapPracticeMode && currentSegment && currentDerivedAnswerKey && enhancedTapScore && tapPracticePhase === "ready" && tapPracticeCountIn === null ? (
+        {isTapPracticeMode && currentSegment && tapPracticePhase === "ready" && tapPracticeCountIn === null ? (
           <div data-testid="practice-attempt-ready" className="mt-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-sm">
             Ready · play this segment and tap the melody from memory
           </div>
         ) : null}
-        {isTapPracticeMode && currentSegment && currentDerivedAnswerKey && enhancedTapScore && tapPracticePhase === "attempting" ? (
+        {isTapPracticeMode && currentSegment && tapPracticePhase === "attempting" ? (
           <div
             data-testid="practice-attempt-status"
             className="mt-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-sm"
           >
-            Recall attempt · tap the melody as you hear the blend
+            Recall attempt · tap the melody as you listen
           </div>
         ) : null}
-        {isTapPracticeMode && currentSegment && currentDerivedAnswerKey && enhancedTapScore && (tapPracticePhase === "reviewing" || tapPracticePhase === "listening") ? (
+        {isTapPracticeMode && currentSegment && (tapPracticePhase === "reviewing" || tapPracticePhase === "listening") ? (
           <div
             data-testid="practice-auto-score"
             className="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-100 bg-white px-2.5 py-2 text-xs text-slate-700 shadow-sm"
           >
-            <div className="mr-auto min-w-36">
+            {enhancedTapScore ? <div className="mr-auto min-w-36">
               <p className="font-semibold text-slate-900">
                 {enhancedTapScore.insufficientData
                   ? "Not enough taps to judge this passage"
                   : `Contour accuracy: ${enhancedTapScore.contourAccuracyPercent ?? enhancedTapScore.scorePercent}%`}
               </p>
               <p className="text-slate-500">
-                Coverage: {enhancedTapScore.coveragePercent ?? 0}% · {enhancedTapScore.matchedTaps} matched movements
-                {enhancedTapScore.extraTaps > 0 ? ` · ${enhancedTapScore.extraTaps} unmatched tap${enhancedTapScore.extraTaps === 1 ? "" : "s"}` : ""}
+                {enhancedTapScore.matchedTaps} of {enhancedTapScore.totalTaps} movements matched
+                {wrongTapDirections > 0 ? ` · ${wrongTapDirections} wrong direction${wrongTapDirections === 1 ? "" : "s"}` : ""}
+                {missedTapMovements > 0 ? ` · ${missedTapMovements} missed` : ""}
+                {enhancedTapScore.extraTaps > 0 ? ` · ${enhancedTapScore.extraTaps} extra tap${enhancedTapScore.extraTaps === 1 ? "" : "s"}` : ""}
               </p>
-              <p className="mt-0.5 text-[10px] text-slate-500">Green = matched direction · Red = different or unmatched tap</p>
-            </div>
+              <p className="mt-0.5 text-[10px] text-slate-500">Green = matched · Red dot = wrong direction or extra tap · × = missed</p>
+            </div> : (
+              <p className="mr-auto font-semibold text-slate-900">Score unavailable. No MIDI contour loaded for this segment.</p>
+            )}
             {tapContourComparison ? (
               <div data-testid="practice-tap-contour-comparison" className="basis-full w-full max-w-md rounded-lg border border-slate-100 bg-slate-50/70 px-2.5 py-2">
                 <div className="flex items-stretch gap-2">
@@ -3087,8 +3076,17 @@ const PracticeView: React.FC<PracticeViewProps> = ({
                       strokeLinejoin="round"
                       strokeLinecap="round"
                     />
-                    {tapContourComparison.reference.map((point, index) => (
-                      <circle key={`comparison-reference-${index}`} cx={point.x} cy={point.y} r="1.65" fill="rgb(79 70 229)" />
+                    {tapContourComparison.reference.map((point, index) => point.status === "missing" && index > 0 ? (
+                      <path
+                        key={`comparison-reference-${index}`}
+                        data-testid="practice-review-missed-movement"
+                        d={`M ${point.x - 1.5} ${point.y - 1.5} l 3 3 m 0 -3 l -3 3`}
+                        fill="none"
+                        stroke="rgb(220 38 38)"
+                        strokeWidth="1"
+                      />
+                    ) : (
+                      <circle key={`comparison-reference-${index}`} cx={point.x} cy={point.y} r="1.65" fill={point.status === "direction" ? "rgb(220 38 38)" : "rgb(79 70 229)"} />
                     ))}
                     <polyline
                       points={tapContourComparison.attempt.map((point) => `${point.x},${point.y}`).join(" ")}
@@ -3116,10 +3114,10 @@ const PracticeView: React.FC<PracticeViewProps> = ({
             ) : null}
             {tapPracticePhase === "reviewing" ? (
               <>
-                <button type="button" data-testid="practice-hear-part" onClick={handleHearMyPart} disabled={!hasStraightAudio} className="rounded-full border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-indigo-800 disabled:opacity-45">
+                <button type="button" data-testid="practice-hear-part" onClick={handleHearMyPart} aria-keyshortcuts="Shift+Space" disabled={!hasStraightAudio} className="rounded-full border border-indigo-200 bg-white px-3 py-1.5 font-semibold text-indigo-800 disabled:opacity-45">
                   Hear My Part
                 </button>
-                <button type="button" data-testid="practice-try-again" onClick={handleTryAgain} className="rounded-full bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700">
+                <button type="button" data-testid="practice-try-again" onClick={handleTryAgain} aria-keyshortcuts="Space" className="rounded-full bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-700">
                   Try Again
                 </button>
                 <button type="button" data-testid="practice-next-tap-segment" onClick={handleNextTapSegment} disabled={session.currentSegmentIndex >= song.segments.length - 1} className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 disabled:opacity-45">
@@ -3168,14 +3166,14 @@ const PracticeView: React.FC<PracticeViewProps> = ({
           <div className={`min-w-0 ${isTapPracticeMode ? "h-full w-full max-w-md" : "flex min-h-0 flex-1 self-stretch justify-center"}`}>
             {hasSegments && currentSegment ? (
               <div className={`segment-stack-shell relative min-h-0 overflow-visible ${isTapPracticeMode ? "h-full" : isCompactLandscapeLayout ? "flex h-full w-full max-w-none flex-col" : "flex h-full w-full max-w-md flex-col"}`}>
-                {isTapPracticeMode && (tapPracticePhase === "reviewing" || tapPracticePhase === "listening") ? (
+                {isTapPracticeMode && enhancedTapScore && (tapPracticePhase === "reviewing" || tapPracticePhase === "listening") ? (
                   <div
                     data-testid="practice-tap-feedback"
                     className="pointer-events-none absolute left-3 top-3 z-20 rounded-full bg-white/85 px-2 py-1 text-[11px] font-semibold text-indigo-900 shadow-sm"
                   >
-                    {enhancedTapScore?.insufficientData
+                    {enhancedTapScore.insufficientData
                       ? "Not enough input"
-                      : `${enhancedTapScore?.contourAccuracyPercent ?? Math.round((currentSegmentMatch?.score ?? 0) * 100)}% contour · ${enhancedTapScore?.coveragePercent ?? 0}% coverage`}
+                      : `${enhancedTapScore.contourAccuracyPercent ?? enhancedTapScore.scorePercent}% contour · ${enhancedTapScore.coveragePercent ?? 0}% coverage`}
                   </div>
                 ) : null}
                 {isTapPracticeMode && tapPracticeCountIn !== null ? (
